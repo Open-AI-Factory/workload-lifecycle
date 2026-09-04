@@ -1,8 +1,11 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.core.config import config
+from app.core.db import init_db
 from app.core.exception import CustomException
 from app.core.fastapi.dependencies import Logging
 from app.core.fastapi.middlewares import (
@@ -12,6 +15,11 @@ from app.core.fastapi.middlewares import (
 )
 from app.endpoint import router
 
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    await init_db()
+    yield
 
 
 def init_routers(app: FastAPI) -> None:
@@ -78,6 +86,7 @@ def create_app() -> FastAPI:
         docs_url=None if config.ENV == "production" else "/docs",
         redoc_url=None if config.ENV == "production" else "/redoc",
         dependencies=[Depends(Logging)],
+        lifespan=lifespan,
     )
     init_routers(app=app)
     init_listeners(app=app)

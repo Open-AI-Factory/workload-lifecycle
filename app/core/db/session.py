@@ -32,4 +32,10 @@ session: Union[AsyncSession, async_scoped_session] = async_scoped_session(
     scopefunc=get_session_id,
 )
 Base = declarative_base()
- 
+
+async def init_db():
+    if config.ENV != "local":
+        return
+
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
