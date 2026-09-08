@@ -8,7 +8,7 @@ from starlette.middleware.authentication import (
 from starlette.requests import HTTPConnection
 
 from app.core.config import config
-from ..schemas import CurrentUser
+from app.core.fastapi.schemas import CurrentUser
 
 
 class AuthBackend(AuthenticationBackend):

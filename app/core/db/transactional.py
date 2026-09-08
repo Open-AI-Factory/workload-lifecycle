@@ -1,7 +1,7 @@
 from enum import Enum
 from functools import wraps
 
-from core.db import session
+from app.core.db.session import session
 
 
 class Propagation(Enum):
