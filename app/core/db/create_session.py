@@ -1,7 +1,7 @@
 from functools import wraps
 from uuid import uuid4
 
-from .session import session, set_session_context, reset_session_context
+from app.core.db.session import session, set_session_context, reset_session_context
 
 
 def create_session(func):
