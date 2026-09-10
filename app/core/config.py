@@ -1,4 +1,5 @@
 import os
+from typing import Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -15,6 +16,15 @@ class Config(BaseSettings):
     DB_PASSWORD: str
     DB_PORT: int = 5432
     DB_DATABASE_NAME: str
+
+    KFP_HOST: str
+    KFP_PORT: int
+    KFP_PATH: Optional[str] = None
+    KFP_FILE_BASE_DIR: str = "kfp_files"
+
+    DEX_USERNAME: str = ""
+    DEX_PASSWORD: str = ""
+
     JWT_SECRET_KEY: str
     JWT_ALGORITHM: str
 

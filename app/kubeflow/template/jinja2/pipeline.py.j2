@@ -1,0 +1,36 @@
+@dsl.pipeline(name={{ pipeline_name | tojson }}, description={{ pipeline_description }})
+def {{ pipeline_func_name }}(
+{% for task in tasks %}
+    {{task.component_name}}_image_tag: str,
+{% endfor %}
+{% for p in params %}
+    {{ p.name }}: {{ p.python_type }}{% if p.has_default %} = {{ p.default_value }}{% endif %},
+{% endfor %}
+):
+{% for task in tasks %}
+    {{ task.var_name }} = {{ task.component_name }}(
+{% for arg in task.call_args %}
+        {{ arg.name }}={{ arg.value_expr }},
+{% endfor %}
+        image_tag={{ task.component_name }}_image_tag,
+    )
+{% for dep in task.after_deps %}
+    {{ task.var_name }}.after({{ dep }})
+{% endfor %}
+{% if task.specs.cpu %}
+    {{ task.var_name }}.set_cpu_request({{ task.specs.cpu }})
+{% endif %}
+{% if task.specs.cpu_limit %}
+    {{ task.var_name }}.set_cpu_limit({{ task.specs.cpu_limit }})
+{% endif %}
+{% if task.specs.mem %}
+    {{ task.var_name }}.set_memory_request({{ task.specs.mem }})
+{% endif %}
+{% if task.specs.mem_limit %}
+    {{ task.var_name }}.set_memory_limit({{ task.specs.mem_limit }})
+{% endif %}
+{% if task.specs.gpu_limit %}
+    {{ task.var_name }}.set_gpu_limit({{ task.specs.gpu_limit }})
+{% endif %}
+
+{% endfor %}

@@ -1,0 +1,64 @@
+import importlib.util
+
+from kfp import Client
+from kfp.compiler import Compiler
+from kfp.dsl.graph_component import GraphComponent
+
+from app.core.config import config
+from app.kubeflow import _dex_auth
+
+
+class KFPClient:
+    def __init__(self, namespace: str | None = None):
+        self._namespace = namespace
+        self.host = f"http://{config.KFP_HOST}:{config.KFP_PORT}"
+
+        self._client = Client(
+            host=self.host if config.KFP_PATH is None else f"{self.host}{config.KFP_PATH}",
+            namespace=namespace,
+            cookies=_dex_auth.get_dex_session_cookies(api_url=self.host, username=config.DEX_USERNAME, password=config.DEX_PASSWORD) if config.ENV == "local" else None,
+        )
+
+    @staticmethod
+    def compile_pipeline(code_path: str, package_path: str, pipeline_func_name: str) -> None:
+        if not code_path.endswith(".py") or not package_path.endswith((".yaml", ".yml")):
+            raise ValueError(f"path에 파일명과 확장자가 존재해야 합니다.")
+
+        spec = importlib.util.spec_from_file_location("_module_spec_name", code_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        if not hasattr(module, pipeline_func_name):
+            raise ValueError(f"파이프라인 함수({pipeline_func_name})를 찾을 수 없습니다: {code_path}")
+
+        pipeline_func = getattr(module, pipeline_func_name)
+
+        Compiler().compile(pipeline_func=pipeline_func, package_path=package_path)
+
+    def register_pipeline(self, pipeline_name: str, description: str, package_path: str) -> str:
+        response = self._client.upload_pipeline(
+            pipeline_package_path=package_path,
+            pipeline_name=pipeline_name,
+            description=description,
+            namespace=self._namespace,
+        )
+        return response.pipeline_id
+
+    def register_pipeline_version(
+        self, pipeline_id: str, version_name: str, description: str, package_path: str
+    ) -> str:
+        response = self._client.upload_pipeline_version(
+            pipeline_package_path=package_path,
+            pipeline_version_name=version_name,
+            pipeline_id=pipeline_id,
+            description=description,
+        )
+        return response.pipeline_version_id
+
+    def run_pipeline(self):
+        pass
+        self._client.create_experiment
+
+    def run_pipeline_version(self):
+        pass
+
