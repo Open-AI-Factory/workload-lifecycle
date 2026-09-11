@@ -18,5 +18,5 @@ class SQLAlchemyMiddleware:
         except Exception as e:
             raise e
         finally:
-            await session.remove()
+            session.remove()
             reset_session_context(context=context)

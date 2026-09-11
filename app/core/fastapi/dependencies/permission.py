@@ -15,10 +15,10 @@ class PermissionDependency(SecurityBase):
         self.model: APIKey = APIKey(**{"in": APIKeyIn.header}, name="Authorization")
         self.scheme_name = self.__class__.__name__
 
-    async def __call__(self, request: Request):
+    def __call__(self, request: Request):
         for permission in self.permissions:
             cls: BasePermission = permission()
-            if not await cls.has_permission(request=request):
+            if not cls.has_permission(request=request):
                 raise cls.exception
 
 
@@ -26,23 +26,23 @@ class BasePermission(ABC):
     exception = CustomException
 
     @abstractmethod
-    async def has_permission(self, request: Request) -> bool:
+    def has_permission(self, request: Request) -> bool:
         pass
 
 
 class IsAuthenticated(BasePermission):
     exception = UnauthorizedException
 
-    async def has_permission(self, request: Request) -> bool:
+    def has_permission(self, request: Request) -> bool:
         return request.user.id is not None
 
 
 class IsAdmin(BasePermission):
     exception = UnauthorizedException
 
-    async def has_permission(self, request: Request) -> bool:
+    def has_permission(self, request: Request) -> bool:
         user_id = request.user.id
         if not user_id:
             return False
 
-        return await UserReadService().is_admin(user_id=user_id)
+        return UserReadService().is_admin(user_id=user_id)

@@ -18,7 +18,7 @@ from app.endpoint import router
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    await init_db()
+    init_db()
     yield
 
 

@@ -1,11 +1,7 @@
 from contextvars import ContextVar, Token
-from sqlalchemy.ext.asyncio import (
-    AsyncSession,
-    create_async_engine,
-    async_scoped_session,
-)
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker, Session, scoped_session
 from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker, Session
 from typing import Union
 
 from app.core.config import config
@@ -24,18 +20,17 @@ def set_session_context(session_id: str) -> Token:
 def reset_session_context(context: Token) -> None:
     session_context.reset(context)
 
-db_url = f"postgresql+asyncpg://{config.DB_USER_NAME}:{config.DB_PASSWORD}@{config.DB_HOST}:{config.DB_PORT}/{config.DB_DATABASE_NAME}"
-engine = create_async_engine(db_url, pool_recycle=3600)
-async_session_factory = sessionmaker(bind=engine, class_=AsyncSession)
-session: Union[AsyncSession, async_scoped_session] = async_scoped_session(
-    session_factory=async_session_factory,
+db_url = f"postgresql://{config.DB_USER_NAME}:{config.DB_PASSWORD}@{config.DB_HOST}:{config.DB_PORT}/{config.DB_DATABASE_NAME}"
+engine = create_engine(db_url, pool_recycle=3600)
+session_factory = sessionmaker(bind=engine, class_=Session)
+session: Union[Session, scoped_session] = scoped_session(
+    session_factory=session_factory,
     scopefunc=get_session_id,
 )
 Base = declarative_base()
 
-async def init_db():
+def init_db():
     if config.ENV != "local":
         return
 
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    Base.metadata.create_all(engine)
