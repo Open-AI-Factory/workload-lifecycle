@@ -18,8 +18,8 @@ user_router = APIRouter(prefix="/api/users", tags=["User"])
     response_model=CreateUserResponse,
     status_code=HTTPStatus.CREATED,
 )
-async def create_user(request: CreateUserRequest):
-    return await UserWriteService().create_user(**request.model_dump())
+def create_user(request: CreateUserRequest):
+    return UserWriteService().create_user(**request.model_dump())
 
 
 @user_router.get(
@@ -28,8 +28,8 @@ async def create_user(request: CreateUserRequest):
     # dependencies=[Depends(PermissionDependency([IsAdmin]))],
     status_code=HTTPStatus.OK,
 )
-async def get_user(user_id: int):
-    user = await UserReadService().get_user(user_id=user_id)
+def get_user(user_id: int):
+    user = UserReadService().get_user(user_id=user_id)
     return GetUserResponse.model_validate(user)
 
 
@@ -39,7 +39,7 @@ async def get_user(user_id: int):
     summary="Change User Password",
     status_code=HTTPStatus.OK,
 )
-async def update_password(request: UpdatePasswordRequest, user_id: int):
-    await UserWriteService().update_password(
+def update_password(request: UpdatePasswordRequest, user_id: int):
+    UserWriteService().update_password(
         user_id=user_id, password1=request.password1, password2=request.password2,
     )
