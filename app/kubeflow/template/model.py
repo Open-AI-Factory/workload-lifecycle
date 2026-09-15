@@ -1,4 +1,3 @@
-from fastapi import params
 from sqlalchemy import JSON, BigInteger, Column, DateTime, Float, ForeignKey, Integer, String, Text, func
 from sqlalchemy.orm import relationship
 
@@ -9,12 +8,11 @@ class MlopsKfpStage(Base):
     __tablename__ = "mlops_kfp_stage"
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
-    # TODO: pipeline_templates 도메인이 생기면 ForeignKey("pipeline_templates.id")로 교체
-    pipeline_template_id = Column(BigInteger, nullable=False, unique=True)
-    
+    pipeline_template_id = Column(BigInteger, ForeignKey("pipeline_template.id", ondelete="RESTRICT"), nullable=False)
+    pipeline_name = Column(String(255), nullable=False)
     k8s_namespace = Column(String(255), nullable=True)
     params = Column(JSON, nullable=True)
-    kfp_pipeline_id = Column(String(255), nullable=True, unique=True)
+    kfp_pipeline_id = Column(String(255), nullable=True)
     kfp_pipeline_version_id = Column(String(255), nullable=True, unique=True)
     created_at = Column(DateTime, server_default=func.now())
 
@@ -23,6 +21,7 @@ class MlopsKfpStage(Base):
         back_populates="kfp_stage",
         order_by="MlopsKfpComponent.step_order",
         lazy="selectin",
+        passive_deletes=True,
     )
 
 
@@ -30,7 +29,7 @@ class MlopsKfpComponent(Base):
     __tablename__ = "mlops_kfp_component"
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
-    mlops_kfp_stage_id = Column(BigInteger, ForeignKey("mlops_kfp_stage.id"), nullable=False)
+    mlops_kfp_stage_id = Column(BigInteger, ForeignKey("mlops_kfp_stage.id", ondelete="CASCADE"), nullable=False)
     name = Column(String(255), nullable=False)
     image_name = Column(String(255), nullable=False)
     params = Column(JSON, nullable=True)

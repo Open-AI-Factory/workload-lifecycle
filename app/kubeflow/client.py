@@ -19,6 +19,7 @@ class KFPClient:
             cookies=_dex_auth.get_dex_session_cookies(api_url=self.host, username=config.DEX_USERNAME, password=config.DEX_PASSWORD) if config.ENV == "local" else None,
         )
 
+
     @staticmethod
     def compile_pipeline(code_path: str, package_path: str, pipeline_func_name: str) -> None:
         if not code_path.endswith(".py") or not package_path.endswith((".yaml", ".yml")):
@@ -35,6 +36,7 @@ class KFPClient:
 
         Compiler().compile(pipeline_func=pipeline_func, package_path=package_path)
 
+
     def register_pipeline(self, pipeline_name: str, description: str, package_path: str) -> str:
         response = self._client.upload_pipeline(
             pipeline_package_path=package_path,
@@ -43,6 +45,7 @@ class KFPClient:
             namespace=self._namespace,
         )
         return response.pipeline_id
+
 
     def register_pipeline_version(
         self, pipeline_id: str, version_name: str, description: str, package_path: str
@@ -55,9 +58,19 @@ class KFPClient:
         )
         return response.pipeline_version_id
 
+
+    def delete_pipeline(self, kfp_pipeline_id: str):
+        self._client.delete_pipeline(pipeline_id=kfp_pipeline_id)
+
+
+    def delete_pipeline_version(self, kfp_pipeline_id: str, kfp_pipeline_version_id: str):
+        self._client.delete_pipeline_version(pipeline_id=kfp_pipeline_id, pipeline_version_id=kfp_pipeline_version_id)
+
+
     def run_pipeline(self):
         pass
         self._client.create_experiment
+
 
     def run_pipeline_version(self):
         pass

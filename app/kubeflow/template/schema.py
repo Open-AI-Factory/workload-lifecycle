@@ -3,9 +3,9 @@ from typing import Literal
 from pydantic import BaseModel, Field, ConfigDict
 
 
-class KfpPipelineInfo(BaseModel):
+class TotalPipelineInfo(BaseModel):
     id: int
-    version: int
+    version: int = Field(ge=1)
     name: str
     description: str | None = None
 
@@ -50,22 +50,12 @@ class MlopsKfpStageCreate(BaseModel):
     params: list[KfpParameterCreate] = []
 
 
-    
-
-# class KfpComponentResponse(BaseModel):
-#     id: int
-#     name: str
-#     image_name: str
-#     command: str
-#     step_order: int
-
-#     model_config = ConfigDict(from_attributes=True)
+class KfpComponentRead(KfpComponentCreate):
+    id: int
 
 
-# class MlopsKfpStageResponse(BaseModel):
-#     id: int
-#     k8s_namespace: str | None
-#     kfp_pipeline_id: str | None
-#     components: list[KfpComponentResponse]
-
-#     model_config = ConfigDict(from_attributes=True)
+class MlopsKfpStageRead(MlopsKfpStageCreate):
+    id: int
+    components: list[KfpComponentRead]
+    kfp_pipeline_id: str
+    kfp_pipeline_version_id: str | None

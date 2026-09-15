@@ -5,8 +5,21 @@ from app.core.exception import CustomException
 
 class KFPTemplateValidationExcepion(CustomException):
     code = HTTPStatus.UNPROCESSABLE_ENTITY
-    error_code = 0000
+    error_code = 4000
     message = "Invalid KFP Template content"
 
-    def __init__(self, ):
-        self.message = f""
+    def __init__(self, message: str | None = None):
+        if message:
+            self.message = message
+
+
+class NotFoundParentKFPTemplateException(CustomException):
+    code = HTTPStatus.NOT_FOUND
+    error_code = 4001
+    message = "There is no parent KFP template"
+
+
+class MismatchKFPNamesapceException(CustomException):
+    code = HTTPStatus.CONFLICT
+    error_code = 4002
+    message = "Requested KFP namespace does not match for parent KFP pipeline"
