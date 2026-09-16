@@ -33,4 +33,5 @@ def init_db():
     if config.ENV != "local":
         return
 
+    Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)

@@ -11,4 +11,6 @@ class PipelineTemplateRepository():
 
 
     def create(self, template: PipelineTemplate) -> PipelineTemplate:
-        pass
+        session.add(template)
+        session.commit()
+        return template

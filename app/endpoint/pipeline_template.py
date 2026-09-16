@@ -16,4 +16,4 @@ template_router = APIRouter(prefix="/api/pipeline/template", tags=["Pipeline Tem
     status_code=HTTPStatus.CREATED,
 )
 def create_pipeline_template(request: PipelineTemplateCreate):
-    return pipeline_template_service.create_template(request=request)
+    return pipeline_template_service.create_template(request)

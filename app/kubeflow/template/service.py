@@ -30,6 +30,7 @@ class KFPTemplateService():
     def __init__(self, repo: KFPTemplateRepository):
         self.repo = repo
 
+
     def validate_template(self, pipeline_name: str, kfp_stage: MlopsKfpStageCreate):
         # 1. 파이프라인명 validation - 소문자/숫자/하이픈, 첫 글자는 소문자 또는 숫자, 최대 128자
         if not re.match(r"^[a-z0-9][a-z0-9-]{0,127}$", pipeline_name):
@@ -144,7 +145,7 @@ class KFPTemplateService():
         source_code += render.render_pipeline(
             pipeline_name=pipeline_info.name,
             pipeline_description=pipeline_info.description,
-            stage=kfp_stage
+            kfp_stage=kfp_stage,
         )
 
         return source_code
@@ -158,7 +159,7 @@ class KFPTemplateService():
         return code_path, package_path
 
 
-    @Transactional
+    @Transactional()
     def create_kfp(self, pipeline_info: TotalPipelineInfo, kfp_stage: MlopsKfpStageCreate) -> str:
         code_path, package_path = self._get_kfp_file_dir(pipeline_info=pipeline_info)
 
@@ -193,7 +194,7 @@ class KFPTemplateService():
         return kfp_pipeline_id
 
 
-    @Transactional
+    @Transactional()
     def create_kfp_version(self, pipeline_info: TotalPipelineInfo, kfp_stage: MlopsKfpStageCreate) -> str:
         # 기존 파이프라인과 비교 검증
         parent_model = self.repo.get_one_by_pipeline_name(pipeline_name=pipeline_info.name)
@@ -245,7 +246,7 @@ class KFPTemplateService():
         return mapper.to_stage_schema(stage=kfp_stage_model)
 
 
-    @Transactional
+    @Transactional()
     def delete_kfp(self, pipeline_info: TotalPipelineInfo) -> None:
         """파이프라인 모든 버전 삭제 (전체 삭제)"""
         kfp_stage_model = self.repo.get_one_by_pipeline_name(pipeline_name=pipeline_info.name)
@@ -258,7 +259,7 @@ class KFPTemplateService():
         self.repo.delete_by_kfp_pipeline_id(kfp_pipeline_id=kfp_stage_model.kfp_pipeline_id)
 
 
-    @Transactional
+    @Transactional()
     def delete_kfp_version(self, pipeline_info: TotalPipelineInfo) -> None:
         """파이프라인 해당 버전 삭제"""
         kfp_stage_model = self.repo.get_by_pipeline_template_id(pipeline_template_id=pipeline_info.id)

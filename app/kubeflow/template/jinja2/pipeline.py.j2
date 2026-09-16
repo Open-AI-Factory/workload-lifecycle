@@ -1,7 +1,7 @@
 @dsl.pipeline(name={{ pipeline_name | tojson }}, description={{ pipeline_description }})
 def {{ pipeline_func_name }}(
 {% for task in tasks %}
-    {{task.component_name}}_image_tag: str,
+    {{task.component_name}}_image_uri: str,
 {% endfor %}
 {% for p in params %}
     {{ p.name }}: {{ p.python_type }}{% if p.has_default %} = {{ p.default_value }}{% endif %},
@@ -12,8 +12,8 @@ def {{ pipeline_func_name }}(
 {% for arg in task.call_args %}
         {{ arg.name }}={{ arg.value_expr }},
 {% endfor %}
-        image_tag={{ task.component_name }}_image_tag,
     )
+    {{ task.var_name }}.set_container_image({{ task.component_name }}_image_uri)
 {% for dep in task.after_deps %}
     {{ task.var_name }}.after({{ dep }})
 {% endfor %}
