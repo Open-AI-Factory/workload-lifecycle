@@ -1,5 +1,5 @@
 [project]
-name = "cif-vm-spec-recommendation"
+name = "aifactory-wlm"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
@@ -12,10 +12,9 @@ dependencies = [
     "jinja2>=3.1.6",
     "joblib>=1.5.3",
     "kfp>=2.17.0",
-    "lightgbm>=4.6.0",
     "numpy>=2.4.6",
     "pandas>=3.0.3",
-    "psycopg2>=2.9.13",
+    "psycopg2-binary>=2.9.13",
     "pydantic-settings>=2.14.1",
     "pyjwt>=2.13.0",
     "sqlalchemy>=2.0.50",
