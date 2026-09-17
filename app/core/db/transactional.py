@@ -1,7 +1,11 @@
 from enum import Enum
 from functools import wraps
+from typing import Callable, ParamSpec, TypeVar
 
 from app.core.db.session import session
+
+P = ParamSpec("P")
+R = TypeVar("R")
 
 
 class Propagation(Enum):
@@ -13,9 +17,9 @@ class Transactional:
     def __init__(self, propagation: Propagation = Propagation.REQUIRED):
         self.propagation = propagation
 
-    def __call__(self, function):
+    def __call__(self, function: Callable[P, R]) -> Callable[P, R]:
         @wraps(function)
-        def decorator(*args, **kwargs):
+        def decorator(*args, **kwargs) -> R:
             try:
                 if self.propagation == Propagation.REQUIRED:
                     result = self._run_required(
@@ -43,12 +47,12 @@ class Transactional:
 
         return decorator
 
-    def _run_required(self, function, args, kwargs) -> None:
+    def _run_required(self, function: Callable[P, R], args, kwargs) -> R:
         result = function(*args, **kwargs)
         session.commit()
         return result
 
-    def _run_required_new(self, function, args, kwargs) -> None:
+    def _run_required_new(self, function: Callable[P, R], args, kwargs) -> R:
         session.begin_nested()
         result = function(*args, **kwargs)
         session.commit()

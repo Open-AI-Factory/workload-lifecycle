@@ -83,8 +83,8 @@ def create_app() -> FastAPI:
         description="AI Factory Workload Manager",
         version="1.0.0",
         root_path="/wlm",
-        docs_url=None if config.ENV == "production" else "/docs",
-        redoc_url=None if config.ENV == "production" else "/redoc",
+        docs_url=None if config.ENV == "prod" else "/docs",
+        redoc_url=None if config.ENV == "prod" else "/redoc",
         dependencies=[Depends(Logging)],
         lifespan=lifespan,
     )

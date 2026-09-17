@@ -160,7 +160,7 @@ class KFPTemplateService():
 
 
     @Transactional()
-    def create_kfp(self, pipeline_info: TotalPipelineInfo, kfp_stage: MlopsKfpStageCreate) -> str:
+    def create_kfp(self, pipeline_info: TotalPipelineInfo, kfp_stage: MlopsKfpStageCreate) -> MlopsKfpStageRead:
         code_path, package_path = self._get_kfp_file_dir(pipeline_info=pipeline_info)
 
         # 1. 요청 값 validation
@@ -194,11 +194,11 @@ class KFPTemplateService():
         kfp_version_id = kfp_client.get_latest_pipeline_version_id(kfp_pipeline_id=kfp_pipeline_id)
         kfp_stage_model.kfp_pipeline_version_id = kfp_version_id
 
-        return kfp_pipeline_id
+        return mapper.to_stage_schema(kfp_stage_model)
 
 
     @Transactional()
-    def create_kfp_version(self, pipeline_info: TotalPipelineInfo, kfp_stage: MlopsKfpStageCreate) -> str:
+    def create_kfp_version(self, pipeline_info: TotalPipelineInfo, kfp_stage: MlopsKfpStageCreate) -> MlopsKfpStageRead:
         # 기존 파이프라인과 비교 검증
         parent_model = self.repo.get_one_by_pipeline_name(pipeline_name=pipeline_info.name)
         if parent_model is None or parent_model.kfp_pipeline_id is None:
@@ -237,7 +237,8 @@ class KFPTemplateService():
 
         # 6. 생성된 kfp version_id DB 업데이트
         kfp_stage_model.kfp_pipeline_version_id = kfp_pipeline_version_id
-        return kfp_pipeline_version_id
+
+        return mapper.to_stage_schema(kfp_stage_model)
 
 
     def get_kfp_version(self, template_id: str) -> MlopsKfpStageRead | None:
@@ -249,9 +250,9 @@ class KFPTemplateService():
 
 
     @Transactional()
-    def delete_kfp(self, pipeline_info: TotalPipelineInfo) -> None:
+    def delete_kfp(self, pipeline_name: str) -> None:
         """파이프라인 모든 버전 삭제 (전체 삭제)"""
-        kfp_stage_model = self.repo.get_one_by_pipeline_name(pipeline_name=pipeline_info.name)
+        kfp_stage_model = self.repo.get_one_by_pipeline_name(pipeline_name=pipeline_name)
         if kfp_stage_model is None:
             return None
 
