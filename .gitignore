@@ -42,6 +42,9 @@ dist/
 # VS Code
 .vscode/
 
+# PyCharm
+.idea/
+
 # macOS
 .DS_Store
 
