@@ -189,8 +189,11 @@ class KFPTemplateService():
             package_path=str(package_path),
         )
 
-        # 6. 생성된 kfp pipeline_id DB 업데이트
+        # 6. 생성된 kfp pipeline_id, version_id DB 업데이트
         kfp_stage_model.kfp_pipeline_id = kfp_pipeline_id
+        kfp_version_id = kfp_client.get_latest_pipeline_version_id(kfp_pipeline_id=kfp_pipeline_id)
+        kfp_stage_model.kfp_pipeline_version_id = kfp_version_id
+
         return kfp_pipeline_id
 
 
@@ -202,7 +205,6 @@ class KFPTemplateService():
             raise NotFoundParentKFPTemplateException
         if kfp_stage.k8s_namespace != parent_model.k8s_namespace:
             raise MismatchKFPNamesapceException
-
 
         code_path, package_path = self._get_kfp_file_dir(pipeline_info=pipeline_info)
         
@@ -238,8 +240,8 @@ class KFPTemplateService():
         return kfp_pipeline_version_id
 
 
-    def get_kfp_version(self, pipeline_info: TotalPipelineInfo) -> MlopsKfpStageRead | None:
-        kfp_stage_model = self.repo.get_by_pipeline_template_id(pipeline_template_id=pipeline_info.id)
+    def get_kfp_version(self, template_id: str) -> MlopsKfpStageRead | None:
+        kfp_stage_model = self.repo.get_by_pipeline_template_id(pipeline_template_id=template_id)
         if kfp_stage_model is None:
             return None
 
@@ -260,13 +262,13 @@ class KFPTemplateService():
 
 
     @Transactional()
-    def delete_kfp_version(self, pipeline_info: TotalPipelineInfo) -> None:
+    def delete_kfp_version(self, template_id: str) -> None:
         """파이프라인 해당 버전 삭제"""
-        kfp_stage_model = self.repo.get_by_pipeline_template_id(pipeline_template_id=pipeline_info.id)
+        kfp_stage_model = self.repo.get_by_pipeline_template_id(pipeline_template_id=template_id)
         if kfp_stage_model is None:
             return None
 
         kfp_client = KFPClient(namespace=kfp_stage_model.k8s_namespace)
         kfp_client.delete_pipeline_version(kfp_stage_model.kfp_pipeline_id, kfp_stage_model.kfp_pipeline_version_id)
 
-        self.repo.delete_by_pipeline_template_id(pipeline_template_id=pipeline_info.id)
+        self.repo.delete_by_pipeline_template_id(pipeline_template_id=template_id)

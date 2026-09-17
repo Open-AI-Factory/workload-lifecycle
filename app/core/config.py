@@ -11,6 +11,7 @@ class Config(BaseSettings):
     APP_HOST: str = "0.0.0.0"
     APP_PORT: int = 8000
     UVICORN_WORKERS: int = 1
+    
     DB_HOST: str
     DB_USER_NAME: str
     DB_PASSWORD: str

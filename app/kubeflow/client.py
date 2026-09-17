@@ -16,7 +16,11 @@ class KFPClient:
         self._client = Client(
             host=self.host if config.KFP_PATH is None else f"{self.host}{config.KFP_PATH}",
             namespace=namespace,
-            cookies=_dex_auth.get_dex_session_cookies(api_url=self.host, username=config.DEX_USERNAME, password=config.DEX_PASSWORD) if config.ENV == "local" else None,
+            cookies=_dex_auth.get_dex_session_cookies(
+                api_url=self.host,
+                username=config.DEX_USERNAME,
+                password=config.DEX_PASSWORD
+            ) if config.ENV == "local" else None,
         )
 
 
@@ -47,6 +51,11 @@ class KFPClient:
         return response.pipeline_id
 
 
+    def get_latest_pipeline_version_id(self, kfp_pipeline_id: str) -> str:
+        response = self._client.list_pipeline_versions(pipeline_id=kfp_pipeline_id)
+        return response.pipeline_versions[0].pipeline_version_id
+
+
     def register_pipeline_version(
         self, pipeline_id: str, version_name: str, description: str, package_path: str
     ) -> str:
@@ -67,11 +76,29 @@ class KFPClient:
         self._client.delete_pipeline_version(pipeline_id=kfp_pipeline_id, pipeline_version_id=kfp_pipeline_version_id)
 
 
-    def run_pipeline(self):
-        pass
-        self._client.create_experiment
+    def get_or_create_experiment(self, name: str) -> str:
+        # create_experiment는 내부적으로 이름으로 먼저 조회하고 없을 때만 생성하는 get-or-create
+        experiment = self._client.create_experiment(name=name, namespace=self._namespace)
+        return experiment.experiment_id
 
 
-    def run_pipeline_version(self):
-        pass
-
+    def run_pipeline_version(
+        self,
+        experiment_id: str,
+        run_name: str,
+        kfp_pipeline_id: str,
+        kfp_version_id: str,
+        params: dict,
+        enable_caching: bool,
+        service_account: str | None = None,
+    ) -> str:
+        response = self._client.run_pipeline(
+            experiment_id=experiment_id,
+            job_name=run_name,
+            pipeline_id=kfp_pipeline_id,
+            version_id=kfp_version_id,
+            params=params,
+            enable_caching=enable_caching,
+            service_account=service_account,
+        )
+        return response.run_id

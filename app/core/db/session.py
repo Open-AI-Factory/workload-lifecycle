@@ -30,8 +30,8 @@ session: Union[Session, scoped_session] = scoped_session(
 Base = declarative_base()
 
 def init_db():
-    if config.ENV != "local":
+    if config.ENV == "prod":
         return
 
-    Base.metadata.drop_all(engine)
+    # Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)

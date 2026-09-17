@@ -23,13 +23,14 @@ class PipelineTemplateService():
         # devops
 
         # mlops_kfp
-        kfp_pipeline_info = TotalPipelineInfo(
-            id=template_model.id,
-            version=pipeline_version,
-            name=template.pipeline_info.name,
-            description=template.pipeline_info.description,
-        )
-        kfp_template_service.create_kfp(pipeline_info=kfp_pipeline_info, kfp_stage=template.mlops_kfp_stage)
+        if template.mlops_kfp_stage is not None:
+            kfp_pipeline_info = TotalPipelineInfo(
+                id=template_model.id,
+                version=pipeline_version,
+                name=template.pipeline_info.name,
+                description=template.pipeline_info.description,
+            )
+            kfp_template_service.create_kfp(pipeline_info=kfp_pipeline_info, kfp_stage=template.mlops_kfp_stage)
 
         # mlops_serving
 
