@@ -4,9 +4,6 @@ from typing import Callable, ParamSpec, TypeVar
 
 from app.core.db.session import session
 
-P = ParamSpec("P")
-R = TypeVar("R")
-
 
 class Propagation(Enum):
     REQUIRED = "required"
@@ -17,7 +14,7 @@ class Transactional:
     def __init__(self, propagation: Propagation = Propagation.REQUIRED):
         self.propagation = propagation
 
-    def __call__(self, function: Callable[P, R]) -> Callable[P, R]:
+    def __call__[**P, R](self, function: Callable[P, R]) -> Callable[P, R]:
         @wraps(function)
         def decorator(*args, **kwargs) -> R:
             try:
@@ -47,12 +44,12 @@ class Transactional:
 
         return decorator
 
-    def _run_required(self, function: Callable[P, R], args, kwargs) -> R:
+    def _run_required[**P, R](self, function: Callable[P, R], args, kwargs) -> R:
         result = function(*args, **kwargs)
         session.commit()
         return result
 
-    def _run_required_new(self, function: Callable[P, R], args, kwargs) -> R:
+    def _run_required_new[**P, R](self, function: Callable[P, R], args, kwargs) -> R:
         session.begin_nested()
         result = function(*args, **kwargs)
         session.commit()

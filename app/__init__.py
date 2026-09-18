@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from app.core.config import config
 from app.core.db import init_db
 from app.core.exception import CustomException
-from app.core.fastapi.dependencies import Logging
+from app.core.fastapi.dependencies import Logging, logger
 from app.core.fastapi.middlewares import (
     SQLAlchemyMiddleware,
     AuthenticationMiddleware,
@@ -27,9 +27,10 @@ def init_routers(app: FastAPI) -> None:
 
 
 def init_listeners(app: FastAPI) -> None:
-    # Exception handler
+
     @app.exception_handler(CustomException)
     async def custom_exception_handler(request: Request, exc: CustomException):
+        logger.warning(f"[{exc.error_code}] {exc.message}")
         return JSONResponse(
             status_code=exc.code,
             content={"code": exc.error_code, "message": exc.message},

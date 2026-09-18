@@ -23,5 +23,5 @@ class MismatchTemplateNameException(CustomException):
 
 class InvalidRequestTemplateNameException(CustomException):
     code = HTTPStatus.UNPROCESSABLE_ENTITY
-    error_code = 3002
+    error_code = 3003
     message = "Path pipeline name does not match the pipeline name in the request body"

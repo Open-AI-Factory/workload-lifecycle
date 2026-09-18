@@ -60,4 +60,6 @@ def to_stage_schema(stage: MlopsKfpStage) -> MlopsKfpStageRead:
         k8s_namespace=stage.k8s_namespace,
         params=stage.params or [],
         components=[_to_component_schema(c) for c in stage.components],
+        kfp_pipeline_id=stage.kfp_pipeline_id,
+        kfp_pipeline_version_id=stage.kfp_pipeline_version_id,
     )

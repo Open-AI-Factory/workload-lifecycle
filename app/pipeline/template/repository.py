@@ -1,4 +1,7 @@
-from sqlalchemy import exists, func, select
+from ast import stmt
+
+from numpy import delete
+from sqlalchemy import exists, func, select, delete
 
 from app.core.db import session
 from app.pipeline.template.model import PipelineTemplate
@@ -62,8 +65,10 @@ class PipelineTemplateRepository():
 
 
     def delete_by_name(self, name: str) -> None:
-        pass
+        stmt = delete(PipelineTemplate).where(PipelineTemplate.name==name)
+        session.execute(stmt)
 
 
     def delete_by_id(self, id: int) -> None:
-        pass
+        stmt = delete(PipelineTemplate).where(PipelineTemplate.id==id)
+        session.execute(stmt)

@@ -47,7 +47,7 @@ def get_pipeline_templates():
 @template_router.get(
     "/{pipeline_name}/version",
     summary="Get Pipeline Template Version List",
-    response_model=PipelineInfoRead,
+    response_model=list[PipelineInfoRead],
     status_code=HTTPStatus.OK,
 )
 def get_pipeline_templates(pipeline_name: str):
@@ -57,7 +57,7 @@ def get_pipeline_templates(pipeline_name: str):
 @template_router.get(
     "/{pipeline_name}/version/{template_id}",
     summary="Get Pipeline Template Detail",
-    response_model=PipelineInfoRead,
+    response_model=PipelineTemplateRead,
     status_code=HTTPStatus.OK,
 )
 def get_pipeline_templates(pipeline_name: str, template_id: int):

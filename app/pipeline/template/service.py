@@ -1,3 +1,4 @@
+from app.core.db.transactional import Transactional
 from app.pipeline.template import mapper
 from app.pipeline.template.model import PipelineTemplate
 from app.pipeline.template.schema import PipelineInfoRead, PipelineTemplateCreate, PipelineTemplateRead
@@ -15,6 +16,15 @@ from app.kubeflow.template.schema import TotalPipelineInfo
 class PipelineTemplateService():
     def __init__(self, repo: PipelineTemplateRepository):
         self.repo = repo
+
+
+    def _validate_template_stages(self, template: PipelineTemplateCreate):
+        # TODO: devops
+
+        # mlops_kfp
+        kfp_template_service.validate_template(pipeline_name=template.pipeline_info.name, kfp_stage=template.mlops_kfp_stage)
+
+        # mlops_serving
 
 
     def _create_template_stages(self, template: PipelineTemplateCreate, template_model: PipelineTemplate) -> PipelineTemplateRead:
@@ -49,7 +59,8 @@ class PipelineTemplateService():
         if self.repo.exists_by_name(name=template.pipeline_info.name):
             raise DuplicateTemplateNameException
 
-        # TODO: 템플릿 이름 validation
+        # stage별 validation
+        self._validate_template_stages(template)
 
 
         # DB create
@@ -75,7 +86,7 @@ class PipelineTemplateService():
         template_version = latest_model.version + 1
         template_model = self.repo.create(template=mapper.to_template_model(template, template_version))
 
-        return self._create_template_stages(template, template_model.id, template_version)
+        return self._create_template_stages(template, template_model)
 
 
     def get_templates(self) -> list[PipelineInfoRead]:
@@ -112,6 +123,7 @@ class PipelineTemplateService():
         )
 
 
+    @Transactional()
     def delete_template(self, name: str) -> None:
         """템플릿 전체 삭제"""
 
@@ -129,6 +141,7 @@ class PipelineTemplateService():
         self.repo.delete_by_name(name=name)
 
 
+    @Transactional()
     def delete_template_version(self, name: str, id: int) -> None:
         """템플릿 해당 버전 삭제"""
 

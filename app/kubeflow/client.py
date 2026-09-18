@@ -1,11 +1,26 @@
+import contextlib
 import importlib.util
+import io
+from functools import wraps
+from typing import Callable, ParamSpec, TypeVar
 
 from kfp import Client
 from kfp.compiler import Compiler
-from kfp.dsl.graph_component import GraphComponent
+from kfp_server_api.exceptions import ApiException
 
 from app.core.config import config
 from app.kubeflow import _dex_auth
+from app.kubeflow.template.exception import KFPApiException, KFPComplileSourceDSLException
+
+
+def _wrap_kfp_error[**P, R](func: Callable[P, R]) -> Callable[P, R]:
+    @wraps(func)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        try:
+            return func(*args, **kwargs)
+        except ApiException as e:
+            raise KFPApiException(str(e)) from e
+    return wrapper
 
 
 class KFPClient:
@@ -27,20 +42,26 @@ class KFPClient:
     @staticmethod
     def compile_pipeline(code_path: str, package_path: str, pipeline_func_name: str) -> None:
         if not code_path.endswith(".py") or not package_path.endswith((".yaml", ".yml")):
-            raise ValueError(f"path에 파일명과 확장자가 존재해야 합니다.")
+            raise KFPComplileSourceDSLException(f"path에 파일명과 확장자가 존재해야 합니다.")
 
         spec = importlib.util.spec_from_file_location("_module_spec_name", code_path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
 
         if not hasattr(module, pipeline_func_name):
-            raise ValueError(f"파이프라인 함수({pipeline_func_name})를 찾을 수 없습니다: {code_path}")
+            raise KFPComplileSourceDSLException(f"파이프라인 함수({pipeline_func_name})를 찾을 수 없습니다: {code_path}")
 
         pipeline_func = getattr(module, pipeline_func_name)
 
-        Compiler().compile(pipeline_func=pipeline_func, package_path=package_path)
+        captured_output = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(captured_output):
+                Compiler().compile(pipeline_func=pipeline_func, package_path=package_path)
+        except Exception as e:
+            raise KFPComplileSourceDSLException(f"{e}\n{captured_output.getvalue()}") from e
 
 
+    @_wrap_kfp_error
     def register_pipeline(self, pipeline_name: str, description: str, package_path: str) -> str:
         response = self._client.upload_pipeline(
             pipeline_package_path=package_path,
@@ -51,11 +72,13 @@ class KFPClient:
         return response.pipeline_id
 
 
+    @_wrap_kfp_error
     def get_latest_pipeline_version_id(self, kfp_pipeline_id: str) -> str:
         response = self._client.list_pipeline_versions(pipeline_id=kfp_pipeline_id)
         return response.pipeline_versions[0].pipeline_version_id
 
 
+    @_wrap_kfp_error
     def register_pipeline_version(
         self, pipeline_id: str, version_name: str, description: str, package_path: str
     ) -> str:
@@ -68,20 +91,26 @@ class KFPClient:
         return response.pipeline_version_id
 
 
+    @_wrap_kfp_error
     def delete_pipeline(self, kfp_pipeline_id: str):
-        self._client.delete_pipeline(pipeline_id=kfp_pipeline_id)
+        # self._client.delete_pipeline(pipeline_id=kfp_pipeline_id)
+        self._client._pipelines_api.pipeline_service_delete_pipeline(pipeline_id=kfp_pipeline_id, cascade=True)
 
 
+
+    @_wrap_kfp_error
     def delete_pipeline_version(self, kfp_pipeline_id: str, kfp_pipeline_version_id: str):
         self._client.delete_pipeline_version(pipeline_id=kfp_pipeline_id, pipeline_version_id=kfp_pipeline_version_id)
 
 
+    @_wrap_kfp_error
     def get_or_create_experiment(self, name: str) -> str:
         # create_experiment는 내부적으로 이름으로 먼저 조회하고 없을 때만 생성하는 get-or-create
         experiment = self._client.create_experiment(name=name, namespace=self._namespace)
         return experiment.experiment_id
 
 
+    @_wrap_kfp_error
     def run_pipeline_version(
         self,
         experiment_id: str,

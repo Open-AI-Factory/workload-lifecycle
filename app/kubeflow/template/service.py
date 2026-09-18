@@ -1,5 +1,6 @@
 import keyword
 import re
+import shutil
 from pathlib import Path
 
 from app.core.config import config
@@ -151,9 +152,9 @@ class KFPTemplateService():
         return source_code
 
 
-    def _get_kfp_file_dir(self, pipeline_info: TotalPipelineInfo) -> tuple[Path, Path]:
+    def _get_kfp_file_dir(self, template_id: int) -> tuple[Path, Path]:
         """소스 코드 경로와 yaml 파일 경로 반환"""
-        pipeline_base_dir = Path(config.KFP_FILE_BASE_DIR, str(pipeline_info.id), str(pipeline_info.version))
+        pipeline_base_dir = Path(config.KFP_FILE_BASE_DIR, str(template_id))
         code_path = Path(pipeline_base_dir, self.SOURCE_FILE_NAME)
         package_path = Path(pipeline_base_dir, self.COMPILE_FILE_NAME)
         return code_path, package_path
@@ -161,14 +162,13 @@ class KFPTemplateService():
 
     @Transactional()
     def create_kfp(self, pipeline_info: TotalPipelineInfo, kfp_stage: MlopsKfpStageCreate) -> MlopsKfpStageRead:
-        code_path, package_path = self._get_kfp_file_dir(pipeline_info=pipeline_info)
-
         # 1. 요청 값 validation
         self.validate_template(pipeline_name=pipeline_info.name, kfp_stage=kfp_stage)
 
         # 2. DB 저장
         kfp_stage_model = self.repo.create(kfp_stage=mapper.to_stage_model(pipeline_info, kfp_stage))
 
+        code_path, package_path = self._get_kfp_file_dir(template_id=pipeline_info.id)
         # 3. DSL source code 생성 및 파일 저장
         source_code = self.create_dsl_source_code(pipeline_info=pipeline_info, kfp_stage=kfp_stage)
         code_path.parent.mkdir(parents=True, exist_ok=True)
@@ -205,8 +205,6 @@ class KFPTemplateService():
             raise NotFoundParentKFPTemplateException
         if kfp_stage.k8s_namespace != parent_model.k8s_namespace:
             raise MismatchKFPNamesapceException
-
-        code_path, package_path = self._get_kfp_file_dir(pipeline_info=pipeline_info)
         
         # 1. 요청 값 validation
         self.validate_template(pipeline_name=pipeline_info.name, kfp_stage=kfp_stage)
@@ -214,6 +212,7 @@ class KFPTemplateService():
         # 2. DB 저장 (기존 파이프라인의 kfp_pipeline_id과 동일)
         kfp_stage_model = self.repo.create(kfp_stage=mapper.to_stage_model(pipeline_info, kfp_stage, parent_model.kfp_pipeline_id))
 
+        code_path, package_path = self._get_kfp_file_dir(template_id=pipeline_info.id)
         # 3. DSL source code 생성 및 파일 저장
         source_code = self.create_dsl_source_code(pipeline_info=pipeline_info, kfp_stage=kfp_stage)
         code_path.parent.mkdir(parents=True, exist_ok=True)
@@ -259,6 +258,10 @@ class KFPTemplateService():
         kfp_client = KFPClient(namespace=kfp_stage_model.k8s_namespace)
         kfp_client.delete_pipeline(kfp_pipeline_id=kfp_stage_model.kfp_pipeline_id)
 
+        file_dir = Path(config.KFP_FILE_BASE_DIR, str(kfp_stage_model.pipeline_template_id))
+        if file_dir.exists():
+            shutil.rmtree(file_dir)
+
         self.repo.delete_by_kfp_pipeline_id(kfp_pipeline_id=kfp_stage_model.kfp_pipeline_id)
 
 
@@ -271,5 +274,9 @@ class KFPTemplateService():
 
         kfp_client = KFPClient(namespace=kfp_stage_model.k8s_namespace)
         kfp_client.delete_pipeline_version(kfp_stage_model.kfp_pipeline_id, kfp_stage_model.kfp_pipeline_version_id)
+
+        file_dir = Path(config.KFP_FILE_BASE_DIR, str(template_id))
+        if file_dir.exists():
+            shutil.rmtree(file_dir)
 
         self.repo.delete_by_pipeline_template_id(pipeline_template_id=template_id)
