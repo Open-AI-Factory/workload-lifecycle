@@ -1,7 +1,7 @@
 from pydantic import BaseModel
 
 
-class TotalRunInfo(BaseModel):
+class KfpRunInfo(BaseModel):
     id: int
     template_id: int
     name: str

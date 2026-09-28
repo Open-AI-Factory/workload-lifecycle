@@ -1,0 +1,47 @@
+from celery import Task
+
+from app.core.celery import celery_app
+from app.core.db import transactional_new
+from app.core.enums import RunStatus
+from app.kubeflow.run import kfp_run_service
+from app.pipeline.run.repository import PipelineRunRepositroy
+
+
+_pipeline_run_repo = PipelineRunRepositroy()
+
+
+def set_task(run_func, name) -> Task:
+    return celery_app.task(name=f"{name}.run")(run_func)
+
+
+def set_polling_task(status_func, name, interval=30, max_retries=None) -> Task:
+    def _poll(self, *args, **kwargs):
+        status = status_func(*args, **kwargs)
+        if status not in (RunStatus.SUCCEEDED, RunStatus.FAILED):
+            raise self.retry(countdown=interval, max_retries=max_retries)
+        if status == RunStatus.FAILED:
+            raise Exception(f"{name} failed: {args}, {kwargs}")
+        return status
+
+    return celery_app.task(bind=True, name=f"{name}.poll")(_poll)
+
+
+# stage 태스크 생성
+kfp_run_task = set_task(kfp_run_service.request_run, "kfp")
+kfp_poll_task = set_polling_task(kfp_run_service.poll_run_status, "kfp", interval=30)
+
+
+@celery_app.task(name="pipeline.succeeded")
+@transactional_new
+def pipeline_succeeded_task(run_id: int):
+    # chain 전체 성공 시 .link()로 호출. .si(run_id)로 걸어 부모 결과는 안 받음
+    run_model = _pipeline_run_repo.get_by_id(run_id=run_id)
+    run_model.status = RunStatus.SUCCEEDED
+
+
+@celery_app.task(name="pipeline.failed")
+@transactional_new
+def pipeline_failed_task(request, exc, traceback, run_id: int):
+    # chain 진행 중 실패 시 .on_error()로 호출. (request, exc, traceback)는 celery가 주입
+    run_model = _pipeline_run_repo.get_by_id(run_id=run_id)
+    run_model.status = RunStatus.FAILED

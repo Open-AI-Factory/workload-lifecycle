@@ -1,0 +1,14 @@
+from app.core.enums import RunStatus
+from app.kubeflow.run.model import MlopsKfpStageRun
+from app.kubeflow.run.schema import MlopsKfpStageRunCreate, KfpRunInfo
+
+
+def to_run_model(run_info: KfpRunInfo, kfp_run: MlopsKfpStageRunCreate) -> MlopsKfpStageRun:
+    return MlopsKfpStageRun(
+        pipeline_run_id=run_info.id,
+        k8s_service_account=kfp_run.k8s_service_account,
+        image_tags=[t.model_dump() for t in kfp_run.image_tags],
+        params=[p.model_dump() for p in kfp_run.pipeline_params],
+        enable_caching=kfp_run.enable_caching,
+        status=RunStatus.PENDING,
+    )

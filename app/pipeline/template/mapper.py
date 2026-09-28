@@ -1,3 +1,4 @@
+from app.kubeflow.template.schema import KfpPipelineInfo
 from app.pipeline.template.model import PipelineTemplate
 from app.pipeline.template.schema import PipelineInfoRead, PipelineTemplateCreate
 
@@ -7,6 +8,15 @@ def to_template_model(template: PipelineTemplateCreate, version: int) -> Pipelin
         name=template.pipeline_info.name,
         version=version,
         description=template.pipeline_info.description,
+    )
+
+
+def to_kfp_pipeline_info_schema(template_model: PipelineTemplate) -> KfpPipelineInfo:
+    return KfpPipelineInfo(
+        id=template_model.id,
+        version=template_model.version,
+        name=template_model.name,
+        description=template_model.description,
     )
 
 

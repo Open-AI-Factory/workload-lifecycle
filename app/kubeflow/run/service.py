@@ -1,11 +1,17 @@
+from app.kubeflow.run import mapper
 from app.kubeflow.template import kfp_template_service
 from app.kubeflow.template.schema import MlopsKfpStageRead
 from app.kubeflow.client import KFPClient
-from app.kubeflow.run.schema import TotalRunInfo, MlopsKfpStageRunCreate
+from app.kubeflow.run.schema import KfpRunInfo, MlopsKfpStageRunCreate
+from app.kubeflow.run.repositroy import KFPRunRepository
 
 
 class KFPRunService():
-    def __init__(self):
+    def __init__(self, repo: KFPRunRepository):
+        self.repo = repo
+
+
+    def validate_run(self):
         pass
 
 
@@ -24,20 +30,42 @@ class KFPRunService():
         return params
 
 
-    def create_run(self, run_info: TotalRunInfo, kfp_run: MlopsKfpStageRunCreate | None) -> str:
+    def create_pending_run(self, run_info: KfpRunInfo, kfp_run: MlopsKfpStageRunCreate | None):
+        """KFP 요청 없이 DB 정보만 생성"""
+
+        if kfp_run is None:
+            return None
+        self.repo.create(mapper.to_run_model(run_info=run_info, kfp_run=kfp_run))
+
+
+    def request_run(self):
+        """KFP 요청"""
+        pass
+
+
+    def poll_run_status(self):
+        """KFP 요청 후 진행 상태 파싱"""
+        pass
+
+
+    def create_run(self, run_info: KfpRunInfo, kfp_run: MlopsKfpStageRunCreate | None) -> str:
         kfp_template = kfp_template_service.get_kfp_version(template_id=run_info.template_id)
 
         if kfp_template is None and kfp_run is not None:
             raise ValueError()
 
         if kfp_template is not None and kfp_run is None:
-            raise ValueError()    
+            raise ValueError()
 
-        # 1. 파라미터 validation
+        if kfp_template is None and kfp_run is None:
+            return None
 
-        # 2. DB 저장
+        # 파라미터 validation
 
-        # 3. 파이프라인 실행
+        # DB 저장
+        kfp_run_model = self.repo.create(mapper.to_run_model(run_info=run_info, kfp_run=kfp_run))
+
+        # 파이프라인 실행
         kfp_client = KFPClient(namespace=kfp_template.k8s_namespace)
         experiment_id = kfp_client.get_or_create_experiment(name=self._get_experiment_name(kfp_template.k8s_namespace))
         kfp_run_id = kfp_client.run_pipeline_version(
@@ -50,7 +78,8 @@ class KFPRunService():
             service_account=kfp_run.k8s_service_account,
         )
 
-        # 4. DB 업데이트
+        # DB 업데이트
+        kfp_run_model.kfp_run_id = kfp_run_id
 
         return kfp_run_id
 

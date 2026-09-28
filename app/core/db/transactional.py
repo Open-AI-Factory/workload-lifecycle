@@ -1,56 +1,39 @@
-from enum import Enum
 from functools import wraps
-from typing import Callable, ParamSpec, TypeVar
+from typing import Callable
+from uuid import uuid4
 
-from app.core.db.session import session
-
-
-class Propagation(Enum):
-    REQUIRED = "required"
-    REQUIRED_NEW = "required_new"
+from app.core.db.session import session, set_session_context, reset_session_context
 
 
-class Transactional:
-    def __init__(self, propagation: Propagation = Propagation.REQUIRED):
-        self.propagation = propagation
-
-    def __call__[**P, R](self, function: Callable[P, R]) -> Callable[P, R]:
-        @wraps(function)
-        def decorator(*args, **kwargs) -> R:
-            try:
-                if self.propagation == Propagation.REQUIRED:
-                    result = self._run_required(
-                        function=function,
-                        args=args,
-                        kwargs=kwargs,
-                    )
-                elif self.propagation == Propagation.REQUIRED_NEW:
-                    result = self._run_required_new(
-                        function=function,
-                        args=args,
-                        kwargs=kwargs,
-                    )
-                else:
-                    result = self._run_required(
-                        function=function,
-                        args=args,
-                        kwargs=kwargs,
-                    )
-            except Exception as e:
-                session.rollback()
-                raise e
-
+def transactional[**P, R](func: Callable[P, R]) -> Callable[P, R]:
+    """세션 컨텍스트가 이미 있는 곳(HTTP 요청 등)에서 커밋/롤백 관리"""
+    @wraps(func)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        try:
+            result = func(*args, **kwargs)
+            session.commit()
             return result
+        except Exception as e:
+            session.rollback()
+            raise e
 
-        return decorator
+    return wrapper
 
-    def _run_required[**P, R](self, function: Callable[P, R], args, kwargs) -> R:
-        result = function(*args, **kwargs)
-        session.commit()
-        return result
 
-    def _run_required_new[**P, R](self, function: Callable[P, R], args, kwargs) -> R:
-        session.begin_nested()
-        result = function(*args, **kwargs)
-        session.commit()
-        return result
+def transactional_new[**P, R](func: Callable[P, R]) -> Callable[P, R]:
+    """
+    HTTP 요청 외부(백그라운드/워커)에서 독립 세션을 만들고 transactional로 커밋
+    (요청 세션의 롤백에 영향받지 않는 독립 커밋)
+    """
+    tx_func = transactional(func)
+
+    @wraps(func)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        context = set_session_context(session_id=str(uuid4()))
+        try:
+            return tx_func(*args, **kwargs)
+        finally:
+            session.remove()
+            reset_session_context(context=context)
+
+    return wrapper

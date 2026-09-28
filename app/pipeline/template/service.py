@@ -1,4 +1,4 @@
-from app.core.db.transactional import Transactional
+from app.core.db.transactional import transactional
 from app.pipeline.template import mapper
 from app.pipeline.template.model import PipelineTemplate
 from app.pipeline.template.schema import PipelineInfoRead, PipelineTemplateCreate, PipelineTemplateRead
@@ -10,7 +10,6 @@ from app.pipeline.template.exception import (
     MismatchTemplateNameException,
 )
 from app.kubeflow.template import kfp_template_service
-from app.kubeflow.template.schema import TotalPipelineInfo
 
 
 class PipelineTemplateService():
@@ -18,7 +17,7 @@ class PipelineTemplateService():
         self.repo = repo
 
 
-    def _validate_template_stages(self, template: PipelineTemplateCreate):
+    def _validate_stage_templates(self, template: PipelineTemplateCreate):
         # TODO: devops
 
         # mlops_kfp
@@ -27,18 +26,13 @@ class PipelineTemplateService():
         # mlops_serving
 
 
-    def _create_template_stages(self, template: PipelineTemplateCreate, template_model: PipelineTemplate) -> PipelineTemplateRead:
+    def _create_stage_templates(self, template: PipelineTemplateCreate, template_model: PipelineTemplate) -> PipelineTemplateRead:
         # TODO: devops
         
         # mlops_kfp
         kfp_read = None
         if template.mlops_kfp_stage is not None:
-            kfp_pipeline_info = TotalPipelineInfo(
-                id=template_model.id,
-                version=template_model.version,
-                name=template.pipeline_info.name,
-                description=template.pipeline_info.description,
-            )
+            kfp_pipeline_info = mapper.to_kfp_pipeline_info_schema(template_model)
             if template_model.version == 1:
                 kfp_read = kfp_template_service.create_kfp(pipeline_info=kfp_pipeline_info, kfp_stage=template.mlops_kfp_stage)
             else:
@@ -60,14 +54,13 @@ class PipelineTemplateService():
             raise DuplicateTemplateNameException
 
         # stage별 validation
-        self._validate_template_stages(template)
-
+        self._validate_stage_templates(template)
 
         # DB create
         template_version = 1
         template_model = self.repo.create(template=mapper.to_template_model(template, template_version))
 
-        return self._create_template_stages(template, template_model)
+        return self._create_stage_templates(template, template_model)
 
 
     def create_template_version(self, name: str, template: PipelineTemplateCreate) -> PipelineTemplateRead:
@@ -83,10 +76,13 @@ class PipelineTemplateService():
         if name != latest_model.name:
             raise MismatchTemplateNameException
 
+        # stage별 validation
+        self._validate_stage_templates(template)
+
         template_version = latest_model.version + 1
         template_model = self.repo.create(template=mapper.to_template_model(template, template_version))
 
-        return self._create_template_stages(template, template_model)
+        return self._create_stage_templates(template, template_model)
 
 
     def get_templates(self) -> list[PipelineInfoRead]:
@@ -123,7 +119,7 @@ class PipelineTemplateService():
         )
 
 
-    @Transactional()
+    @transactional
     def delete_template(self, name: str) -> None:
         """템플릿 전체 삭제"""
 
@@ -141,7 +137,7 @@ class PipelineTemplateService():
         self.repo.delete_by_name(name=name)
 
 
-    @Transactional()
+    @transactional
     def delete_template_version(self, name: str, id: int) -> None:
         """템플릿 해당 버전 삭제"""
 

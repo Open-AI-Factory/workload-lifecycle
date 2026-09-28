@@ -3,7 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
-class TotalPipelineInfo(BaseModel):
+class KfpPipelineInfo(BaseModel):
     id: int
     version: int = Field(ge=1)
     name: str

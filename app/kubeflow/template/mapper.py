@@ -4,7 +4,7 @@ from app.kubeflow.template.schema import (
     KfpComponentRead,
     MlopsKfpStageCreate,
     MlopsKfpStageRead,
-    TotalPipelineInfo,
+    KfpPipelineInfo,
 )
 
 
@@ -25,7 +25,7 @@ def _to_component_model(component: KfpComponentCreate) -> MlopsKfpComponent:
     )
 
 
-def to_stage_model(pipeline_info: TotalPipelineInfo, kfp_stage: MlopsKfpStageCreate, kfp_pipeline_id: str | None = None) -> MlopsKfpStage:
+def to_stage_model(pipeline_info: KfpPipelineInfo, kfp_stage: MlopsKfpStageCreate, kfp_pipeline_id: str | None = None) -> MlopsKfpStage:
     return MlopsKfpStage(
         pipeline_template_id=pipeline_info.id,
         pipeline_name=pipeline_info.name,

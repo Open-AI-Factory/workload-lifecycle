@@ -4,7 +4,7 @@ import shutil
 from pathlib import Path
 
 from app.core.config import config
-from app.core.db import Transactional
+from app.core.db import transactional
 from app.kubeflow.client import KFPClient
 from app.kubeflow.template import mapper
 from app.kubeflow.template.jinja2 import render
@@ -12,7 +12,7 @@ from app.kubeflow.template.schema import (
     KfpArtifactParameterCreate,
     KfpComponentCreate,
     KfpParameterCreate,
-    TotalPipelineInfo,
+    KfpPipelineInfo,
     MlopsKfpStageCreate,
     MlopsKfpStageRead,
 )
@@ -136,7 +136,7 @@ class KFPTemplateService():
                     raise KFPTemplateValidationExcepion(f"Artifact type mismatch for {ap.name!r} in component {target_component.name!r}. Source artifact type is {_source_output_params[ap.name].artifact_type} in source {ap.source_component_name}")
 
 
-    def create_dsl_source_code(self, pipeline_info: TotalPipelineInfo, kfp_stage: MlopsKfpStageCreate) -> str:
+    def create_dsl_source_code(self, pipeline_info: KfpPipelineInfo, kfp_stage: MlopsKfpStageCreate) -> str:
         source_code = render.render_header() + "\n\n"
 
         for component in kfp_stage.components:
@@ -160,28 +160,25 @@ class KFPTemplateService():
         return code_path, package_path
 
 
-    @Transactional()
-    def create_kfp(self, pipeline_info: TotalPipelineInfo, kfp_stage: MlopsKfpStageCreate) -> MlopsKfpStageRead:
-        # 1. 요청 값 validation
-        self.validate_template(pipeline_name=pipeline_info.name, kfp_stage=kfp_stage)
-
-        # 2. DB 저장
+    @transactional
+    def create_kfp(self, pipeline_info: KfpPipelineInfo, kfp_stage: MlopsKfpStageCreate) -> MlopsKfpStageRead:
+        # DB 저장
         kfp_stage_model = self.repo.create(kfp_stage=mapper.to_stage_model(pipeline_info, kfp_stage))
 
         code_path, package_path = self._get_kfp_file_dir(template_id=pipeline_info.id)
-        # 3. DSL source code 생성 및 파일 저장
+        # DSL source code 생성 및 파일 저장
         source_code = self.create_dsl_source_code(pipeline_info=pipeline_info, kfp_stage=kfp_stage)
         code_path.parent.mkdir(parents=True, exist_ok=True)
         code_path.write_text(source_code, encoding="utf-8")
 
-        # 4. IR yaml 컴파일
+        # IR yaml 컴파일
         KFPClient.compile_pipeline(
             code_path=str(code_path),
             package_path=str(package_path),
             pipeline_func_name=render.set_pipeline_func_name(pipeline_info.name),
         )
 
-        # 5. kfp 파이프라인 등록
+        # kfp 파이프라인 등록
         kfp_client = KFPClient(namespace=kfp_stage.k8s_namespace)
         kfp_pipeline_id = kfp_client.register_pipeline(
             pipeline_name=pipeline_info.name,
@@ -197,8 +194,8 @@ class KFPTemplateService():
         return mapper.to_stage_schema(kfp_stage_model)
 
 
-    @Transactional()
-    def create_kfp_version(self, pipeline_info: TotalPipelineInfo, kfp_stage: MlopsKfpStageCreate) -> MlopsKfpStageRead:
+    @transactional
+    def create_kfp_version(self, pipeline_info: KfpPipelineInfo, kfp_stage: MlopsKfpStageCreate) -> MlopsKfpStageRead:
         # 기존 파이프라인과 비교 검증
         parent_model = self.repo.get_one_by_pipeline_name(pipeline_name=pipeline_info.name)
         if parent_model is None or parent_model.kfp_pipeline_id is None:
@@ -206,26 +203,23 @@ class KFPTemplateService():
         if kfp_stage.k8s_namespace != parent_model.k8s_namespace:
             raise MismatchKFPNamesapceException
         
-        # 1. 요청 값 validation
-        self.validate_template(pipeline_name=pipeline_info.name, kfp_stage=kfp_stage)
-
-        # 2. DB 저장 (기존 파이프라인의 kfp_pipeline_id과 동일)
+        # DB 저장 (기존 파이프라인의 kfp_pipeline_id과 동일)
         kfp_stage_model = self.repo.create(kfp_stage=mapper.to_stage_model(pipeline_info, kfp_stage, parent_model.kfp_pipeline_id))
 
         code_path, package_path = self._get_kfp_file_dir(template_id=pipeline_info.id)
-        # 3. DSL source code 생성 및 파일 저장
+        # DSL source code 생성 및 파일 저장
         source_code = self.create_dsl_source_code(pipeline_info=pipeline_info, kfp_stage=kfp_stage)
         code_path.parent.mkdir(parents=True, exist_ok=True)
         code_path.write_text(source_code, encoding="utf-8")
 
-        # 4. IR yaml 컴파일
+        # IR yaml 컴파일
         KFPClient.compile_pipeline(
             code_path=str(code_path),
             package_path=str(package_path),
             pipeline_func_name=render.set_pipeline_func_name(pipeline_info.name),
         )
 
-        # 5. kfp 파이프라인 버전 등록
+        # kfp 파이프라인 버전 등록
         kfp_client = KFPClient(namespace=kfp_stage.k8s_namespace)
         kfp_pipeline_version_id = kfp_client.register_pipeline_version(
             pipeline_id=parent_model.kfp_pipeline_id,
@@ -234,7 +228,7 @@ class KFPTemplateService():
             package_path=str(package_path),
         )
 
-        # 6. 생성된 kfp version_id DB 업데이트
+        # 생성된 kfp version_id DB 업데이트
         kfp_stage_model.kfp_pipeline_version_id = kfp_pipeline_version_id
 
         return mapper.to_stage_schema(kfp_stage_model)
@@ -248,7 +242,7 @@ class KFPTemplateService():
         return mapper.to_stage_schema(stage=kfp_stage_model)
 
 
-    @Transactional()
+    @transactional
     def delete_kfp(self, pipeline_name: str) -> None:
         """파이프라인 모든 버전 삭제 (전체 삭제)"""
         kfp_stage_model = self.repo.get_one_by_pipeline_name(pipeline_name=pipeline_name)
@@ -265,7 +259,7 @@ class KFPTemplateService():
         self.repo.delete_by_kfp_pipeline_id(kfp_pipeline_id=kfp_stage_model.kfp_pipeline_id)
 
 
-    @Transactional()
+    @transactional
     def delete_kfp_version(self, template_id: str) -> None:
         """파이프라인 해당 버전 삭제"""
         kfp_stage_model = self.repo.get_by_pipeline_template_id(pipeline_template_id=template_id)
