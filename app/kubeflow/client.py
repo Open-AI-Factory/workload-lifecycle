@@ -5,6 +5,7 @@ from functools import wraps
 from typing import Callable, ParamSpec, TypeVar
 
 from kfp import Client
+from kfp.client.set_volume_credentials import ServiceAccountTokenVolumeCredentials
 from kfp.compiler import Compiler
 from kfp_server_api.exceptions import ApiException
 
@@ -28,14 +29,16 @@ class KFPClient:
         self._namespace = namespace
         self.host = f"http://{config.KFP_HOST}:{config.KFP_PORT}"
 
+        is_local = config.ENV == "local"
         self._client = Client(
             host=self.host if config.KFP_PATH is None else f"{self.host}{config.KFP_PATH}",
             namespace=namespace,
+            credentials=None if is_local else ServiceAccountTokenVolumeCredentials(),
             cookies=_dex_auth.get_dex_session_cookies(
                 api_url=self.host,
                 username=config.DEX_USERNAME,
                 password=config.DEX_PASSWORD
-            ) if config.ENV == "local" else None,
+            ) if is_local else None,
         )
 
 
