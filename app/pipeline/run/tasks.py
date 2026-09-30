@@ -10,25 +10,25 @@ from app.pipeline.run.repository import PipelineRunRepositroy
 _pipeline_run_repo = PipelineRunRepositroy()
 
 
-def set_task(run_func, name) -> Task:
-    return celery_app.task(name=f"{name}.run")(run_func)
+def set_task(run_func, stage_name) -> Task:
+    return celery_app.task(name=f"{stage_name}.run")(run_func)
 
 
-def set_polling_task(status_func, name, interval=30, max_retries=None) -> Task:
-    def _poll(self, *args, **kwargs):
+def set_polling_task(status_func, stage_name, interval=30, max_retries=None) -> Task:
+    def _poll(self: Task, *args, **kwargs):
         status = status_func(*args, **kwargs)
         if status not in (RunStatus.SUCCEEDED, RunStatus.FAILED):
             raise self.retry(countdown=interval, max_retries=max_retries)
         if status == RunStatus.FAILED:
-            raise Exception(f"{name} failed: {args}, {kwargs}")
+            raise Exception(f"{stage_name} stage failed: {args}, {kwargs}")
         return status
 
-    return celery_app.task(bind=True, name=f"{name}.poll")(_poll)
+    return celery_app.task(bind=True, name=f"{stage_name}.poll")(_poll)
 
 
 # stage 태스크 생성
 kfp_run_task = set_task(kfp_run_service.request_run, "kfp")
-kfp_poll_task = set_polling_task(kfp_run_service.poll_run_status, "kfp", interval=30)
+kfp_poll_task = set_polling_task(kfp_run_service.sync_run_status, "kfp", interval=30)
 
 
 @celery_app.task(name="pipeline.succeeded")
@@ -45,3 +45,4 @@ def pipeline_failed_task(request, exc, traceback, run_id: int):
     # chain 진행 중 실패 시 .on_error()로 호출. (request, exc, traceback)는 celery가 주입
     run_model = _pipeline_run_repo.get_by_id(run_id=run_id)
     run_model.status = RunStatus.FAILED
+    run_model.error = str(exc)

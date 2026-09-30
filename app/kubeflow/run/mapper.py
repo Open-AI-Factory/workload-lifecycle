@@ -12,3 +12,12 @@ def to_run_model(run_info: KfpRunInfo, kfp_run: MlopsKfpStageRunCreate) -> Mlops
         enable_caching=kfp_run.enable_caching,
         status=RunStatus.PENDING,
     )
+
+
+def to_run_create_schema(kfp_run_model: MlopsKfpStageRun) -> MlopsKfpStageRunCreate:
+    return MlopsKfpStageRunCreate(
+        k8s_service_account=kfp_run_model.k8s_service_account,
+        image_tags=kfp_run_model.image_tags,
+        pipeline_params=kfp_run_model.params,
+        enable_caching=kfp_run_model.enable_caching,
+    )

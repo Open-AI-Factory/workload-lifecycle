@@ -2,11 +2,12 @@ import contextlib
 import importlib.util
 import io
 from functools import wraps
-from typing import Callable, ParamSpec, TypeVar
+from typing import Callable
 
 from kfp import Client
 from kfp.client.set_volume_credentials import ServiceAccountTokenVolumeCredentials
 from kfp.compiler import Compiler
+from kfp_server_api import V2beta1Run
 from kfp_server_api.exceptions import ApiException
 
 from app.core.config import config
@@ -123,8 +124,8 @@ class KFPClient:
         params: dict,
         enable_caching: bool,
         service_account: str | None = None,
-    ) -> str:
-        response = self._client.run_pipeline(
+    ) -> V2beta1Run:
+        return self._client.run_pipeline(
             experiment_id=experiment_id,
             job_name=run_name,
             pipeline_id=kfp_pipeline_id,
@@ -133,4 +134,9 @@ class KFPClient:
             enable_caching=enable_caching,
             service_account=service_account,
         )
-        return response.run_id
+
+
+    @_wrap_kfp_error
+    def get_run(self, kfp_run_id: str) -> V2beta1Run:
+        # get_run은 run_id 전역 조회라 namespace 무시됨
+        return self._client.get_run(run_id=kfp_run_id)

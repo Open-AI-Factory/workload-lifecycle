@@ -13,4 +13,6 @@ class PipelineRun(Base):
     status = Column(String(50), nullable=False)
     duration = Column(Integer, nullable=True)
     run_type = Column(String(50), nullable=False)
+    error = Column(Text, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
+    finished_at = Column(DateTime, nullable=True)

@@ -13,7 +13,8 @@ celery_app.conf.update(
     task_serializer="json",
     result_serializer="json",
     accept_content=["json"],
-    timezone="UTC",
+    timezone="Asia/Seoul",
+    enable_utc=False,
     # 태스크 STARTED 상태 체크 가능
     task_track_started=True,
     # 태스크가 완료된 후에 ack (워커->브로커).

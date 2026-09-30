@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from pydantic import BaseModel
 
 
@@ -8,12 +10,19 @@ class KfpRunInfo(BaseModel):
     description: str | None = None
 
 
+# class KfpRunClientDetail(BaseModel):
+#     state: str
+#     created_at: datetime | None = None
+#     finished_at: datetime | None = None
+#     error_message: str | None = None
+
+
 class KfpComponentImageTag(BaseModel):
     component_name: str
     image_tag: str
 
 
-class KfpParameterRunValue(BaseModel):
+class KfpRunParameterValue(BaseModel):
     name: str
     value: str | int | float | bool | list | dict
 
@@ -21,5 +30,5 @@ class KfpParameterRunValue(BaseModel):
 class MlopsKfpStageRunCreate(BaseModel):
     k8s_service_account: str | None = None
     image_tags: list[KfpComponentImageTag]
-    pipeline_params: list[KfpParameterRunValue]
+    pipeline_params: list[KfpRunParameterValue]
     enable_caching: bool = True

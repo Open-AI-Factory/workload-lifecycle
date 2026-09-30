@@ -1,9 +1,26 @@
+from app.core.db import transactional_new
+from app.core.enums import RunStatus
 from app.kubeflow.run import mapper
 from app.kubeflow.template import kfp_template_service
 from app.kubeflow.template.schema import MlopsKfpStageRead
 from app.kubeflow.client import KFPClient
 from app.kubeflow.run.schema import KfpRunInfo, MlopsKfpStageRunCreate
 from app.kubeflow.run.repositroy import KFPRunRepository
+from app.kubeflow.template.exception import KFPApiException
+
+
+# KFP RuntimeState -> wlm RunStatus
+_KFP_STATE_TO_RUN_STATUS = {
+    "PENDING": RunStatus.PENDING,
+    "RUNNING": RunStatus.RUNNING,
+    "SUCCEEDED": RunStatus.SUCCEEDED,
+    "FAILED": RunStatus.FAILED,
+    "CANCELING": RunStatus.RUNNING,
+    "CANCELED": RunStatus.SUCCEEDED,
+    "SKIPPED": RunStatus.SUCCEEDED,
+    "PAUSED": RunStatus.RUNNING,
+    "RUNTIME_STATE_UNSPECIFIED": RunStatus.PENDING,
+}
 
 
 class KFPRunService():
@@ -11,8 +28,19 @@ class KFPRunService():
         self.repo = repo
 
 
-    def validate_run(self):
-        pass
+    def validate_run(self, run_info: KfpRunInfo, kfp_run: MlopsKfpStageRunCreate | None) -> str:
+        kfp_template = kfp_template_service.get_kfp_version(template_id=run_info.template_id)
+
+        if kfp_template is None and kfp_run is not None:
+            raise ValueError()
+
+        if kfp_template is not None and kfp_run is None:
+            raise ValueError()
+
+        if kfp_template is None and kfp_run is None:
+            return None
+
+        # 파라미터 validation
 
 
     def _get_experiment_name(self, namespace: str) -> str:
@@ -38,50 +66,56 @@ class KFPRunService():
         self.repo.create(mapper.to_run_model(run_info=run_info, kfp_run=kfp_run))
 
 
-    def request_run(self):
-        """KFP 요청"""
-        pass
+    @transactional_new
+    def request_run(self, run_id: int, template_id: int, run_name: str) -> None:
+        """KFP 실행 요청 + 상태 업데이트 (celery run task) — 체인 인자는 json 직렬화 가능한 primitive"""
+        kfp_run_model = self.repo.get_by_pipeline_run_id(pipeline_run_id=run_id)
+        kfp_template = kfp_template_service.get_kfp_version(template_id=template_id)
 
+        # 저장된 pending run으로 최종 KFP 실행 파라미터 구성
+        run_params = self._set_run_params(kfp_template=kfp_template, kfp_run=mapper.to_run_create_schema(kfp_run_model))
 
-    def poll_run_status(self):
-        """KFP 요청 후 진행 상태 파싱"""
-        pass
-
-
-    def create_run(self, run_info: KfpRunInfo, kfp_run: MlopsKfpStageRunCreate | None) -> str:
-        kfp_template = kfp_template_service.get_kfp_version(template_id=run_info.template_id)
-
-        if kfp_template is None and kfp_run is not None:
-            raise ValueError()
-
-        if kfp_template is not None and kfp_run is None:
-            raise ValueError()
-
-        if kfp_template is None and kfp_run is None:
-            return None
-
-        # 파라미터 validation
-
-        # DB 저장
-        kfp_run_model = self.repo.create(mapper.to_run_model(run_info=run_info, kfp_run=kfp_run))
-
-        # 파이프라인 실행
         kfp_client = KFPClient(namespace=kfp_template.k8s_namespace)
-        experiment_id = kfp_client.get_or_create_experiment(name=self._get_experiment_name(kfp_template.k8s_namespace))
-        kfp_run_id = kfp_client.run_pipeline_version(
+        experiment_id = kfp_client.get_or_create_experiment(
+            name=self._get_experiment_name(kfp_template.k8s_namespace)
+        )
+        kfp_run_resp = kfp_client.run_pipeline_version(
             experiment_id=experiment_id,
-            run_name=run_info.name,
+            run_name=run_name,
             kfp_pipeline_id=kfp_template.kfp_pipeline_id,
             kfp_version_id=kfp_template.kfp_pipeline_version_id,
-            params=self._set_run_params(kfp_template=kfp_template, kfp_run=kfp_run),
-            enable_caching=kfp_run.enable_caching,
-            service_account=kfp_run.k8s_service_account,
+            params=run_params,
+            enable_caching=kfp_run_model.enable_caching,
+            service_account=kfp_run_model.k8s_service_account,
         )
 
-        # DB 업데이트
-        kfp_run_model.kfp_run_id = kfp_run_id
+        # 실행 요청 성공 -> 응답의 실제 state로 DB 업데이트
+        kfp_run_model.kfp_run_id = kfp_run_resp.run_id
+        kfp_run_model.kfp_state = kfp_run_resp.state
+        kfp_run_model.status = _KFP_STATE_TO_RUN_STATUS.get(kfp_run_resp.state, RunStatus.PENDING)
 
-        return kfp_run_id
+
+    @transactional_new
+    def sync_run_status(self, run_id: int) -> RunStatus:
+        """KFP 실제 상태 조회 -> DB 동기화 + RunStatus 반환 (celery poll task)"""
+        kfp_run_model = self.repo.get_by_pipeline_run_id(pipeline_run_id=run_id)
+
+        try:
+            kfp_run_resp = KFPClient().get_run(kfp_run_id=kfp_run_model.kfp_run_id)
+        except KFPApiException as e:
+            kfp_run_model.status = RunStatus.FAILED
+            kfp_run_model.error = str(e.message)
+            return RunStatus.FAILED
+
+        # DB 업데이트 (started_at/finished_at/error는 KFP 응답값 그대로, 미도달이면 None)
+        status = _KFP_STATE_TO_RUN_STATUS.get(kfp_run_resp.state, RunStatus.PENDING)
+        kfp_run_model.status = status
+        kfp_run_model.kfp_state = kfp_run_resp.state
+        kfp_run_model.started_at = kfp_run_resp.scheduled_at
+        kfp_run_model.finished_at = kfp_run_resp.finished_at
+        kfp_run_model.error = kfp_run_resp.error.message if kfp_run_resp.error else None
+
+        return status
 
 
     def get_run(self):
