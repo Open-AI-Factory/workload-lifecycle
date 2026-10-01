@@ -18,6 +18,9 @@ class Config(BaseSettings):
     DB_PORT: int = 5432
     DB_DATABASE_NAME: str
 
+    REDIS_HOST: str
+    REDIS_PORT: int = 6379
+
     KFP_HOST: str
     KFP_PORT: int
     KFP_PATH: Optional[str] = None

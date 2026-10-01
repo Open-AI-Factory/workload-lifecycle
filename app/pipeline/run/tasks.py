@@ -1,4 +1,5 @@
 from celery import Task
+from celery.app.task import Context
 
 from app.core.celery import celery_app
 from app.core.db import transactional_new
@@ -23,7 +24,7 @@ def set_polling_task(status_func, stage_name, interval=30, max_retries=None) -> 
             raise Exception(f"{stage_name} stage failed: {args}, {kwargs}")
         return status
 
-    return celery_app.task(bind=True, name=f"{stage_name}.poll")(_poll)
+    return celery_app.task(bind=True, name=f"{stage_name}.poll", max_retries=max_retries)(_poll)
 
 
 # stage 태스크 생성
@@ -41,7 +42,7 @@ def pipeline_succeeded_task(run_id: int):
 
 @celery_app.task(name="pipeline.failed")
 @transactional_new
-def pipeline_failed_task(request, exc, traceback, run_id: int):
+def pipeline_failed_task(request: Context, exc: Exception, traceback: str, run_id: int):
     # chain 진행 중 실패 시 .on_error()로 호출. (request, exc, traceback)는 celery가 주입
     run_model = _pipeline_run_repo.get_by_id(run_id=run_id)
     run_model.status = RunStatus.FAILED

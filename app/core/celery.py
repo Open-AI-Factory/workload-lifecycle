@@ -1,9 +1,12 @@
 from celery import Celery
 
+from app.core.config import config
+
+
 celery_app = Celery(
     "aifactory-wlm",
-    broker="redis://localhost:6379/1",
-    backend="redis://localhost:6379/2",
+    broker=f"redis://{config.REDIS_HOST}:{config.REDIS_PORT}/1",
+    backend=f"redis://{config.REDIS_HOST}:{config.REDIS_PORT}/2",
     include=[
         "app.pipeline.run.tasks"
     ]

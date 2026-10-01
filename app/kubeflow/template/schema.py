@@ -45,7 +45,7 @@ class KfpComponentCreate(BaseModel):
 
 
 class MlopsKfpStageCreate(BaseModel):
-    k8s_namespace: str | None = None
+    k8s_namespace: str
     components: list[KfpComponentCreate]
     params: list[KfpParameterCreate] = []
 
