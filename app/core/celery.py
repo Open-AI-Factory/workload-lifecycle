@@ -23,7 +23,7 @@ celery_app.conf.update(
     # 태스크가 완료된 후에 ack (워커->브로커).
     task_acks_late=True,
     # 워커 동시성
-    worker_concurrency=1,
+    worker_concurrency=100,
     # 워커 당 태스크 큐 사이즈
     worker_prefetch_multiplier=1,
 )
