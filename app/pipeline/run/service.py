@@ -42,8 +42,8 @@ class PipelineRunService():
         """PENDING run DB 생성 (실제 실행 요청 X)"""
         
         # 파이프라인 validation
-        template_model = pipeline_template_service.get_template_version(id=run.run_info.template_id)
-        if template_model is None:
+        template = pipeline_template_service.get_template_version(id=run.run_info.template_id)
+        if template is None:
             raise NotFoundTemplateException
 
         if self.repo.exists_by_name(name=run.run_info.name, template_id=run.run_info.template_id):
@@ -53,7 +53,7 @@ class PipelineRunService():
         self._validate_stage_runs(run=run)
 
         # DB create
-        run_model = self.repo.create(mapper.to_run_model(run=run, template_model=template_model))
+        run_model = self.repo.create(mapper.to_run_model(run=run, template=template))
         self._create_stage_pending_runs(run=run, run_model=run_model)
 
         return mapper.to_run_schema(run_model=run_model)
