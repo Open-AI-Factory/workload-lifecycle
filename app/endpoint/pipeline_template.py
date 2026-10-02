@@ -9,6 +9,7 @@ from app.pipeline.template.schema import (
     PipelineTemplateRead,
     PipelineInfoRead,
 )
+from app.pipeline.template.exception import InvalidRequestTemplateNameException
 
 
 template_router = APIRouter(prefix="/api/pipeline/template", tags=["Pipeline Template"])
@@ -31,7 +32,10 @@ def create_pipeline_template(request: PipelineTemplateCreate):
     status_code=HTTPStatus.CREATED,
 )
 def create_pipeline_template_version(pipeline_name: str, request: PipelineTemplateCreate):
-    return pipeline_template_service.create_template_version(name=pipeline_name, template=request)
+    if pipeline_name != request.pipeline_info.name:
+        raise InvalidRequestTemplateNameException
+
+    return pipeline_template_service.create_template_version(template=request)
 
 
 @template_router.get(
@@ -60,8 +64,12 @@ def get_pipeline_templates(pipeline_name: str):
     response_model=PipelineTemplateRead,
     status_code=HTTPStatus.OK,
 )
-def get_pipeline_templates(pipeline_name: str, template_id: int):
-    return pipeline_template_service.get_template_version(name=pipeline_name, id=template_id)
+def get_pipeline_template(pipeline_name: str, template_id: int):
+    template = pipeline_template_service.get_template_version(id=template_id)
+    if pipeline_name != template.pipeline_info.name:
+        raise InvalidRequestTemplateNameException
+
+    return template
 
 
 @template_router.delete(

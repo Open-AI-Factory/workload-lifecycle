@@ -2,6 +2,8 @@ from datetime import datetime
 
 from pydantic import BaseModel
 
+from app.core.enums import RunStatus
+
 
 class KfpRunInfo(BaseModel):
     id: int
@@ -32,3 +34,12 @@ class MlopsKfpStageRunCreate(BaseModel):
     image_tags: list[KfpComponentImageTag]
     pipeline_params: list[KfpRunParameterValue]
     enable_caching: bool = True
+
+
+class MlopsKfpStageRunRead(MlopsKfpStageRunCreate):
+    id: int
+    status: RunStatus
+    kfp_state: str | None
+    error: str | None
+    started_at: datetime | None
+    finished_at: datetime | None

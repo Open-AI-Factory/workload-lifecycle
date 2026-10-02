@@ -1,8 +1,10 @@
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel
 
-from app.kubeflow.run.schema import MlopsKfpStageRunCreate
+from app.core.enums import RunStatus
+from app.kubeflow.run.schema import MlopsKfpStageRunCreate, MlopsKfpStageRunRead
 
 
 class PipelineRunInfo(BaseModel):
@@ -16,9 +18,21 @@ class PipelineRunCreate(BaseModel):
     run_info: PipelineRunInfo
     devops_stage: None = None
     mlops_kfp_stage: MlopsKfpStageRunCreate | None = None
-    # mlops_serving_stage: None = None
+    mlops_serving_stage: None = None
 
 
 class PipelineRunInfoRead(PipelineRunInfo):
     id: int
-    # status: Literal[]
+    pipeline_name: str
+    status: RunStatus
+    error: str | None
+    error_from: str | None
+    created_at: datetime
+    finished_at: datetime | None
+
+
+class PipelineRunRead(BaseModel):
+    run_info: PipelineRunInfoRead
+    devops_stage: None = None
+    mlops_kfp_stage: MlopsKfpStageRunRead | None = None
+    mlops_serving_stage: None = None

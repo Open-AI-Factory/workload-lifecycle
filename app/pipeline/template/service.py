@@ -6,7 +6,6 @@ from app.pipeline.template.repository import PipelineTemplateRepository
 from app.pipeline.template.exception import (
     DuplicateTemplateNameException,
     NotFoundTemplateException,
-    InvalidRequestTemplateNameException,
     MismatchTemplateNameException,
 )
 from app.kubeflow.template import kfp_template_service
@@ -63,18 +62,12 @@ class PipelineTemplateService():
         return self._create_stage_templates(template, template_model)
 
 
-    def create_template_version(self, name: str, template: PipelineTemplateCreate) -> PipelineTemplateRead:
+    def create_template_version(self, template: PipelineTemplateCreate) -> PipelineTemplateRead:
         """템플릿 버전 생성"""
 
-        if name != template.pipeline_info.name:
-            raise InvalidRequestTemplateNameException
-
-        latest_model = self.repo.get_latest_by_name(name=name)
+        latest_model = self.repo.get_latest_by_name(name=template.pipeline_info.name)
         if latest_model is None:
             raise NotFoundTemplateException
-
-        if name != latest_model.name:
-            raise MismatchTemplateNameException
 
         # stage별 validation
         self._validate_stage_templates(template)
@@ -99,15 +92,12 @@ class PipelineTemplateService():
         return [mapper.to_template_schema(model) for model in template_models]
 
 
-    def get_template_version(self, name: str, id: int) -> PipelineTemplateRead:
+    def get_template_version(self, id: int) -> PipelineTemplateRead:
         """템플릿 버전 상세 조회"""
 
         template_model = self.repo.get_version_by_id(id=id)
         if template_model is None:
             raise NotFoundTemplateException
-
-        if name != template_model.name:
-            raise MismatchTemplateNameException
 
         # TODO: devops
 

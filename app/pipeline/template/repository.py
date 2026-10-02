@@ -1,4 +1,3 @@
-from ast import stmt
 
 from numpy import delete
 from sqlalchemy import exists, func, select, delete

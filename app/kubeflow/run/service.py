@@ -4,7 +4,7 @@ from app.kubeflow.run import mapper
 from app.kubeflow.template import kfp_template_service
 from app.kubeflow.template.schema import MlopsKfpStageRead
 from app.kubeflow.client import KFPClient
-from app.kubeflow.run.schema import KfpRunInfo, MlopsKfpStageRunCreate
+from app.kubeflow.run.schema import KfpRunInfo, MlopsKfpStageRunCreate, MlopsKfpStageRunRead
 from app.kubeflow.run.repositroy import KFPRunRepository
 from app.kubeflow.template.exception import KFPApiException
 
@@ -58,7 +58,7 @@ class KFPRunService():
         return params
 
 
-    def create_pending_run(self, run_info: KfpRunInfo, kfp_run: MlopsKfpStageRunCreate | None):
+    def create_pending_kfp_run(self, run_info: KfpRunInfo, kfp_run: MlopsKfpStageRunCreate | None):
         """KFP 요청 없이 DB 정보만 생성"""
 
         if kfp_run is None:
@@ -66,9 +66,20 @@ class KFPRunService():
         self.repo.create(mapper.to_run_model(run_info=run_info, kfp_run=kfp_run))
 
 
+    def get_kfp_run(self, run_id: int) -> MlopsKfpStageRunRead | None:
+        """KFP 실행 조회"""
+
+        kfp_run_model = self.repo.get_by_pipeline_run_id(pipeline_run_id=run_id)
+        if kfp_run_model is None:
+            return None
+
+        return mapper.to_run_read_schema(kfp_run_model=kfp_run_model)
+
+
     @transactional_new
-    def request_run(self, run_id: int, template_id: int, run_name: str) -> None:
+    def request_kfp_run(self, run_id: int, template_id: int, run_name: str) -> None:
         """KFP 실행 요청 + 상태 업데이트 (celery run task) — 체인 인자는 json 직렬화 가능한 primitive"""
+
         kfp_run_model = self.repo.get_by_pipeline_run_id(pipeline_run_id=run_id)
         kfp_template = kfp_template_service.get_kfp_version(template_id=template_id)
 
@@ -96,8 +107,9 @@ class KFPRunService():
 
 
     @transactional_new
-    def sync_run_status(self, run_id: int) -> RunStatus:
+    def sync_kfp_run_status(self, run_id: int) -> RunStatus:
         """KFP 실제 상태 조회 -> DB 동기화 + RunStatus 반환 (celery poll task)"""
+
         kfp_run_model = self.repo.get_by_pipeline_run_id(pipeline_run_id=run_id)
 
         try:
@@ -116,7 +128,3 @@ class KFPRunService():
         kfp_run_model.error = kfp_run_resp.error.message if kfp_run_resp.error else None
 
         return status
-
-
-    def get_run(self):
-        pass
