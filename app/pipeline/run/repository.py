@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import select, exists
 
 from app.core.db import session
 from app.core.enums import RunStatus
@@ -19,3 +19,8 @@ class PipelineRunRepositroy():
 
     def get_by_id(self, id: int) -> PipelineRun | None:
         return session.get(PipelineRun, id)
+
+
+    def exists_by_name(self, name: str, template_id: int) -> bool:
+        stmt = select(exists().where(PipelineRun.name==name, PipelineRun.template_id==template_id))
+        return session.scalar(stmt)

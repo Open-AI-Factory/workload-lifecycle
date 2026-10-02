@@ -1,5 +1,6 @@
 from celery import Task
 from celery.app.task import Context
+from sqlalchemy import func
 
 from app.core.celery import celery_app
 from app.core.db import transactional_new
@@ -38,6 +39,7 @@ def pipeline_succeeded_task(run_id: int):
     # chain 전체 성공 시 .link()로 호출. .si(run_id)로 걸어 부모 결과는 안 받음
     run_model = _pipeline_run_repo.get_by_id(id=run_id)
     run_model.status = RunStatus.SUCCEEDED
+    run_model.finished_at = func.now()
 
 
 @celery_app.task(name="pipeline.failed")
@@ -48,3 +50,4 @@ def pipeline_failed_task(request: Context, exc: Exception, traceback: str, run_i
     run_model.status = RunStatus.FAILED
     run_model.error = str(exc)
     run_model.error_from = request.task  # 실패한 태스크 이름 (예: "kfp.poll", "kfp.run")
+    run_model.finished_at = func.now()

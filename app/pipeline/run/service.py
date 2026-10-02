@@ -3,7 +3,7 @@ from celery import chain
 from app.core.db import transactional, transactional_new
 from app.core.enums import RunStatus
 from app.pipeline.run import mapper
-from app.pipeline.run.exception import NotFoundRunException
+from app.pipeline.run.exception import DuplicateRunNameException, NotFoundRunException
 from app.pipeline.run.model import PipelineRun
 from app.pipeline.run.repository import PipelineRunRepositroy
 from app.pipeline.run.schema import PipelineRunCreate, PipelineRunInfoRead, PipelineRunRead
@@ -15,6 +15,7 @@ from app.pipeline.run.tasks import (
 )
 from app.pipeline.template import pipeline_template_service
 from app.kubeflow.run import kfp_run_service
+from app.pipeline.template.exception import NotFoundTemplateException
 
 
 class PipelineRunService():
@@ -27,18 +28,26 @@ class PipelineRunService():
 
 
     def _create_stage_pending_runs(slef, run: PipelineRunCreate, run_model: PipelineRun):
+        # TODO: devops
 
         # mlops_kfp
         kfp_run_info = mapper.to_kfp_run_info_schema(run_model=run_model)
         kfp_run_service.create_pending_kfp_run(run_info=kfp_run_info, kfp_run=run.mlops_kfp_stage)
+
+        # TODO: mlops_serving
 
 
     @transactional
     def create_run(self, run: PipelineRunCreate) -> PipelineRunInfoRead:
         """PENDING run DB 생성 (실제 실행 요청 X)"""
         
-        # pipeline_validation
+        # 파이프라인 validation
         template_model = pipeline_template_service.get_template_version(id=run.run_info.template_id)
+        if template_model is None:
+            raise NotFoundTemplateException
+
+        if self.repo.exists_by_name(name=run.run_info.name, template_id=run.run_info.template_id):
+            raise DuplicateRunNameException
 
         # stage validation
         self._validate_stage_runs(run=run)

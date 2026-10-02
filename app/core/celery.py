@@ -1,12 +1,17 @@
+from urllib.parse import quote
+
 from celery import Celery
 
 from app.core.config import config
 
 
+_redis_auth = f":{quote(config.REDIS_PASSWORD, safe='')}@" if config.REDIS_PASSWORD else ""
+_redis_base = f"redis://{_redis_auth}{config.REDIS_HOST}:{config.REDIS_PORT}"
+
 celery_app = Celery(
     "aifactory-wlm",
-    broker=f"redis://{config.REDIS_HOST}:{config.REDIS_PORT}/1",
-    backend=f"redis://{config.REDIS_HOST}:{config.REDIS_PORT}/2",
+    broker=f"{_redis_base}/1",
+    backend=f"{_redis_base}/2",
     include=[
         "app.pipeline.run.tasks"
     ]

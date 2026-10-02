@@ -2,14 +2,14 @@ from app.core.enums import RunStatus
 from app.kubeflow.run.schema import KfpRunInfo
 from app.pipeline.run.model import PipelineRun
 from app.pipeline.run.schema import PipelineRunCreate, PipelineRunInfoRead
-from app.pipeline.template.model import PipelineTemplate
+from app.pipeline.template.schema import PipelineTemplateRead
 
 
-def to_run_model(run: PipelineRunCreate, template_model: PipelineTemplate) -> PipelineRun:
+def to_run_model(run: PipelineRunCreate, template: PipelineTemplateRead) -> PipelineRun:
     return PipelineRun(
         name=run.run_info.name,
         template_id=run.run_info.template_id,
-        pipeline_name=template_model.name,
+        pipeline_name=template.pipeline_info.name,
         description=run.run_info.description,
         status=RunStatus.PENDING,
         run_type=run.run_info.run_type,
