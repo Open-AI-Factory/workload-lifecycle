@@ -43,3 +43,18 @@ class MlopsKfpStageRunRead(MlopsKfpStageRunCreate):
     error: str | None
     started_at: datetime | None
     finished_at: datetime | None
+
+
+class MlmdArtifactParameterRead(BaseModel):
+    name: str
+    direction_type: str     # ["Input", "Output"]
+    artifact_type: str      # ["Artifact", "Dataset", "Model", "Metrics", ...]
+    uri: str
+
+
+class MlmdComponentRunRead(BaseModel):
+    name: str
+    status: str
+    artifact_params: list[MlmdArtifactParameterRead] = []
+    created_at: str = ""
+    finished_at: str = ""

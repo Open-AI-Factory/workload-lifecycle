@@ -5,7 +5,7 @@ from pathlib import Path
 
 from app.core.config import config
 from app.core.db import transactional
-from app.kubeflow.client import KFPClient
+from app.kubeflow.kfp_client import KFPClient
 from app.kubeflow.template import mapper
 from app.kubeflow.template.jinja2 import render
 from app.kubeflow.template.schema import (

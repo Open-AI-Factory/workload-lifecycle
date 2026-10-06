@@ -16,3 +16,7 @@ class KFPRunRepository():
             MlopsKfpStageRun.pipeline_run_id == pipeline_run_id
         )
         return session.scalar(stmt)
+
+
+    def get_by_id(self, id: int) -> MlopsKfpStageRun | None:
+        return session.get(MlopsKfpStageRun, id)

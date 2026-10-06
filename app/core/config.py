@@ -27,6 +27,9 @@ class Config(BaseSettings):
     KFP_PATH: Optional[str] = None
     KFP_FILE_BASE_DIR: str = "kfp_files"
 
+    MLMD_HOST: str
+    MLMD_PORT: int
+
     DEX_USERNAME: str = ""
     DEX_PASSWORD: str = ""
 

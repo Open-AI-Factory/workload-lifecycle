@@ -12,7 +12,8 @@ from kfp_server_api.exceptions import ApiException
 
 from app.core.config import config
 from app.kubeflow import _dex_auth
-from app.kubeflow.template.exception import KFPApiException, KFPComplileSourceDSLException
+from app.kubeflow.client_exception import KFPApiException
+from app.kubeflow.template.exception import KFPComplileSourceDSLException
 
 
 def _wrap_kfp_error[**P, R](func: Callable[P, R]) -> Callable[P, R]:

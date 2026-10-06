@@ -1,12 +1,16 @@
+from ml_metadata.proto import metadata_store_pb2
+
 from app.core.db import transactional_new
 from app.core.enums import RunStatus
+from app.kubeflow.mlmd_client import MLMDClient
 from app.kubeflow.run import mapper
+from app.kubeflow.run.exception import NotFoundKFPRunException
 from app.kubeflow.template import kfp_template_service
 from app.kubeflow.template.schema import MlopsKfpStageRead
-from app.kubeflow.client import KFPClient
-from app.kubeflow.run.schema import KfpRunInfo, MlopsKfpStageRunCreate, MlopsKfpStageRunRead
+from app.kubeflow.kfp_client import KFPClient
+from app.kubeflow.run.schema import KfpRunInfo, MlmdArtifactParameterRead, MlmdComponentRunRead, MlopsKfpStageRunCreate, MlopsKfpStageRunRead
 from app.kubeflow.run.repositroy import KFPRunRepository
-from app.kubeflow.template.exception import KFPApiException
+from app.kubeflow.client_exception import KFPApiException
 
 
 # KFP RuntimeState -> wlm RunStatus
@@ -74,6 +78,62 @@ class KFPRunService():
             return None
 
         return mapper.to_run_read_schema(kfp_run_model=kfp_run_model)
+
+
+    def _get_mlmd_display_name(self, entity) -> str:
+        # execution/artifact 공용. display_name 추출 + 하이픈→언더바.
+        if "display_name" not in entity.custom_properties:
+            return ""
+        return entity.custom_properties["display_name"].string_value.replace("-", "_")
+
+
+    def get_kfp_run_detail(self, id: int) -> list[MlmdComponentRunRead]:
+        """KFP 실행 상세 조회 (컴포넌트별 상세) - MLMD SDK로 직접 조회 요청"""
+
+        kfp_run_model = self.repo.get_by_id(id=id)
+        if kfp_run_model is None:
+            raise NotFoundKFPRunException
+
+        if kfp_run_model.kfp_run_id is None or kfp_run_model.status == RunStatus.PENDING:
+            return []
+
+        mlmd_client = MLMDClient()
+        # MLMD 컴포넌트 태스크 조회
+        executions = mlmd_client.get_container_executions_by_kfp_run_id(kfp_run_id=kfp_run_model.kfp_run_id)
+        
+        # {execution.id: MlmdComponentRunRead}
+        component_runs: dict[int, MlmdComponentRunRead] = {
+            e.id: MlmdComponentRunRead(
+                name=self._get_mlmd_display_name(e),
+                status=metadata_store_pb2.Execution.State.Name(e.last_known_state),
+            )
+            for e in executions
+        }
+
+        # MLMD 컴포넌트 태스크별 artifact 파라미터 조회
+        events = mlmd_client.get_events_by_execution_ids(list(component_runs.keys()))
+        # MLMD artifact 파라미터 상세 조회
+        artifacts = mlmd_client.get_artifacts_by_ids(list({ev.artifact_id for ev in events}))
+        artifact_by_id = {a.id: a for a in artifacts}
+
+        # event → artifact uri/타입 붙여 컴포넌트별 artifact_params 누적
+        for ev in events:
+            component = component_runs.get(ev.execution_id)
+            artifact = artifact_by_id.get(ev.artifact_id)
+            if component is None or artifact is None:
+                continue
+            component.artifact_params.append(
+                MlmdArtifactParameterRead(
+                    name=self._get_mlmd_display_name(artifact),
+                    direction_type=metadata_store_pb2.Event.Type.Name(ev.type).capitalize(),
+                    artifact_type=artifact.type.removeprefix("system."),
+                    uri=artifact.uri,
+                )
+            )
+
+        # TODO: kfp run 조회 - 태스크별 시간 추가
+
+        return list(component_runs.values())
 
 
     @transactional_new
