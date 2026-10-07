@@ -2,6 +2,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.kubeflow.enums import KfpParamDataType, KfpParamValueType
+
 
 class KfpPipelineInfo(BaseModel):
     id: int
@@ -12,8 +14,8 @@ class KfpPipelineInfo(BaseModel):
 
 class KfpParameterCreate(BaseModel):
     name: str
-    data_type: Literal["str", "int", "float", "bool", "list", "dict"]
-    default_value: str | int | float | bool | list | dict | None = None
+    data_type: KfpParamDataType
+    default_value: KfpParamValueType = None
 
 
 class KfpArtifactParameterCreate(BaseModel):

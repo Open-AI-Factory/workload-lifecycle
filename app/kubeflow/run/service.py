@@ -1,10 +1,12 @@
+from typing import Any
+
 from ml_metadata.proto import metadata_store_pb2
 
 from app.core.db import transactional_new
 from app.core.enums import RunStatus
 from app.kubeflow.mlmd_client import MLMDClient
 from app.kubeflow.run import mapper
-from app.kubeflow.run.exception import NotFoundKFPRunException
+from app.kubeflow.run.exception import NotFoundKFPRunException, InvalidKFPRunRequestException
 from app.kubeflow.template import kfp_template_service
 from app.kubeflow.template.schema import MlopsKfpStageRead
 from app.kubeflow.kfp_client import KFPClient
@@ -35,11 +37,8 @@ class KFPRunService():
     def validate_run(self, run_info: KfpRunInfo, kfp_run: MlopsKfpStageRunCreate | None) -> str:
         kfp_template = kfp_template_service.get_kfp_version(template_id=run_info.template_id)
 
-        if kfp_template is None and kfp_run is not None:
-            raise ValueError()
-
-        if kfp_template is not None and kfp_run is None:
-            raise ValueError()
+        if (kfp_template is None) != (kfp_run is None):
+            raise InvalidKFPRunRequestException
 
         if kfp_template is None and kfp_run is None:
             return None
@@ -67,7 +66,9 @@ class KFPRunService():
 
         if kfp_run is None:
             return None
-        self.repo.create(mapper.to_run_model(run_info=run_info, kfp_run=kfp_run))
+
+        kfp_template = kfp_template_service.get_kfp_version(template_id=run_info.template_id)
+        self.repo.create(mapper.to_run_model(run_info=run_info, kfp_run=kfp_run, kfp_template=kfp_template))
 
 
     def get_kfp_run(self, run_id: int) -> MlopsKfpStageRunRead | None:
@@ -80,8 +81,8 @@ class KFPRunService():
         return mapper.to_run_read_schema(kfp_run_model=kfp_run_model)
 
 
-    def _get_mlmd_display_name(self, entity) -> str:
-        # execution/artifact 공용. display_name 추출 + 하이픈→언더바.
+    def _get_mlmd_display_name(self, entity: Any) -> str:
+        # execution/artifact 공용. display_name 및 케밥 -> 스네이크 변환
         if "display_name" not in entity.custom_properties:
             return ""
         return entity.custom_properties["display_name"].string_value.replace("-", "_")

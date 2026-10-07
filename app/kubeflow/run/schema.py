@@ -3,6 +3,7 @@ from datetime import datetime
 from pydantic import BaseModel
 
 from app.core.enums import RunStatus
+from app.kubeflow.enums import KfpParamDataType, KfpParamValueType
 
 
 class KfpRunInfo(BaseModel):
@@ -12,34 +13,39 @@ class KfpRunInfo(BaseModel):
     description: str | None = None
 
 
-# class KfpRunClientDetail(BaseModel):
-#     state: str
-#     created_at: datetime | None = None
-#     finished_at: datetime | None = None
-#     error_message: str | None = None
-
-
-class KfpComponentImageTag(BaseModel):
+class KfpRunComponentImage(BaseModel):
     component_name: str
     image_tag: str
 
 
-class KfpRunParameterValue(BaseModel):
+class KfpRunParameter(BaseModel):
     name: str
     value: str | int | float | bool | list | dict
 
 
 class MlopsKfpStageRunCreate(BaseModel):
     k8s_service_account: str | None = None
-    image_tags: list[KfpComponentImageTag]
-    pipeline_params: list[KfpRunParameterValue]
+    image_tags: list[KfpRunComponentImage]
+    pipeline_params: list[KfpRunParameter]
     enable_caching: bool = True
+
+
+class KfpRunComponentImageRead(KfpRunComponentImage):
+    image_name: str
+
+
+class KfpRunParameterRead(KfpRunParameter):
+    data_type: KfpParamDataType
+    default_value: KfpParamValueType
 
 
 class MlopsKfpStageRunRead(MlopsKfpStageRunCreate):
     id: int
+    image_tags: list[KfpRunComponentImageRead]
+    pipeline_params: list[KfpRunParameterRead]
     status: RunStatus
     kfp_state: str | None
+    kfp_run_id: str | None
     error: str | None
     started_at: datetime | None
     finished_at: datetime | None
