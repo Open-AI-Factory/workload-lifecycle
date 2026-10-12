@@ -18,6 +18,9 @@ class Config(BaseSettings):
     DB_PORT: int = 5432
     DB_DATABASE_NAME: str
 
+    K8S_HOST: str | None = None
+    K8S_TOKEN: str | None = None
+
     REDIS_HOST: str
     REDIS_PORT: int = 6379
     REDIS_PASSWORD: str = ""

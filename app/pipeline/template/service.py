@@ -9,6 +9,7 @@ from app.pipeline.template.exception import (
     MismatchTemplateNameException,
 )
 from app.kubeflow.template import kfp_template_service
+from app.kserve.template import kserve_template_service
 
 
 class PipelineTemplateService():
@@ -23,6 +24,7 @@ class PipelineTemplateService():
         kfp_template_service.validate_template(pipeline_name=template.pipeline_info.name, kfp_stage=template.mlops_kfp_stage)
 
         # mlops_serving
+        kserve_template_service.validate_template(pipeline_name=template.pipeline_info.name, serving_stage=template.mlops_serving_stage)
 
 
     def _create_stage_templates(self, template: PipelineTemplateCreate, template_model: PipelineTemplate) -> PipelineTemplateRead:
@@ -37,11 +39,17 @@ class PipelineTemplateService():
             else:
                 kfp_read = kfp_template_service.create_kfp_version(pipeline_info=kfp_pipeline_info, kfp_stage=template.mlops_kfp_stage)
 
-        # TODO: mlops_serving
+        # mlops_serving
+        kserve_read = None
+        if template.mlops_serving_stage is not None:
+            kserve_pipeline_info = mapper.to_kserve_pipeline_info_schema(template_model)
+            kserve_read = kserve_template_service.create_template(pipeline_info=kserve_pipeline_info, serving_stage=template.mlops_serving_stage)
+
 
         return PipelineTemplateRead(
             pipeline_info=mapper.to_template_schema(template_model),
             mlops_kfp_stage=kfp_read,
+            mlops_serving_stage=kserve_read,
         )
 
 
@@ -72,6 +80,7 @@ class PipelineTemplateService():
         # stage별 validation
         self._validate_stage_templates(template)
 
+        # DB create
         template_version = latest_model.version + 1
         template_model = self.repo.create(template=mapper.to_template_model(template, template_version))
 
@@ -84,7 +93,7 @@ class PipelineTemplateService():
         template_models = self.repo.get_latests()
         return [mapper.to_template_schema(model) for model in template_models]
 
-        
+
     def get_template_versions(self, name: str) -> list[PipelineInfoRead]:
         """템플릿 버전 목록 조회 (특정 이름 내 버전)"""
 
@@ -101,11 +110,10 @@ class PipelineTemplateService():
 
         # TODO: devops
 
-        # TODO: mlops_serving
-
         return PipelineTemplateRead(
             pipeline_info=mapper.to_template_schema(template_model),
             mlops_kfp_stage=kfp_template_service.get_kfp_version(template_id=id),
+            mlops_serving_stage=kserve_template_service.get_kserve_version(template_id=id),
         )
 
 
@@ -122,7 +130,8 @@ class PipelineTemplateService():
         # mlops_kfp
         kfp_template_service.delete_kfp(pipeline_name=name)
 
-        # TODO: mlops_serving
+        # mlops_serving
+        kserve_template_service.delete_kserve(pipeline_name=name)
 
         self.repo.delete_by_name(name=name)
 
@@ -146,6 +155,7 @@ class PipelineTemplateService():
         else:
             kfp_template_service.delete_kfp_version(template_id=id)
 
-        # TODO: mlops_serving
+        # mlops_serving
+        kserve_template_service.delete_kserve_version(template_id=id)
 
         self.repo.delete_by_id(id=id)

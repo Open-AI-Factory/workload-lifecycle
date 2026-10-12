@@ -256,7 +256,7 @@ class KFPTemplateService():
         if file_dir.exists():
             shutil.rmtree(file_dir)
 
-        self.repo.delete_by_kfp_pipeline_id(kfp_pipeline_id=kfp_stage_model.kfp_pipeline_id)
+        self.repo.delete_by_kfp_pipeline_name(pipeline_name=kfp_stage_model.pipeline_name)
 
 
     @transactional

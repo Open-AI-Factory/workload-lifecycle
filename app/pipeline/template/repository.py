@@ -1,5 +1,3 @@
-
-from numpy import delete
 from sqlalchemy import exists, func, select, delete
 
 from app.core.db import session

@@ -7,7 +7,7 @@ from app.kubeflow.enums import KfpParamDataType, KfpParamValueType
 
 class KfpPipelineInfo(BaseModel):
     id: int
-    version: int = Field(ge=1)
+    version: int
     name: str
     description: str | None = None
 

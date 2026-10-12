@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from typing import Any
 
 from ml_metadata.proto import metadata_store_pb2
@@ -27,6 +28,15 @@ _KFP_STATE_TO_RUN_STATUS = {
     "PAUSED": RunStatus.RUNNING,
     "RUNTIME_STATE_UNSPECIFIED": RunStatus.PENDING,
 }
+
+
+_MLMD_TERMINAL_STATES = {"COMPLETE", "FAILED", "CACHED", "CANCELED"}
+
+
+def _ms_to_iso(ms: int) -> str:
+    if not ms:
+        return ""
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat()
 
 
 class KFPRunService():
@@ -102,14 +112,16 @@ class KFPRunService():
         # MLMD 컴포넌트 태스크 조회
         executions = mlmd_client.get_container_executions_by_kfp_run_id(kfp_run_id=kfp_run_model.kfp_run_id)
         
-        # {execution.id: MlmdComponentRunRead}
-        component_runs: dict[int, MlmdComponentRunRead] = {
-            e.id: MlmdComponentRunRead(
+        # {execution.id: MlmdComponentRunRead} — created_at=생성시각, finished_at=terminal 상태일 때만 last_update
+        component_runs: dict[int, MlmdComponentRunRead] = {}
+        for e in executions:
+            mlmd_state = metadata_store_pb2.Execution.State.Name(e.last_known_state)
+            component_runs[e.id] = MlmdComponentRunRead(
                 name=self._get_mlmd_display_name(e),
-                status=metadata_store_pb2.Execution.State.Name(e.last_known_state),
+                status=mlmd_state,
+                created_at=_ms_to_iso(e.create_time_since_epoch),
+                finished_at=_ms_to_iso(e.last_update_time_since_epoch) if mlmd_state in _MLMD_TERMINAL_STATES else "",
             )
-            for e in executions
-        }
 
         # MLMD 컴포넌트 태스크별 artifact 파라미터 조회
         events = mlmd_client.get_events_by_execution_ids(list(component_runs.keys()))
@@ -132,7 +144,7 @@ class KFPRunService():
                 )
             )
 
-        # TODO: kfp run 조회 - 태스크별 시간 추가
+        # created_at/finished_at은 위 component_runs 생성 시 execution 타임스탬프로 채움
 
         return list(component_runs.values())
 

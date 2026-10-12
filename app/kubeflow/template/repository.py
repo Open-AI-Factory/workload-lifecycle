@@ -25,9 +25,9 @@ class KFPTemplateRepository():
         return session.scalar(stmt)
 
 
-    def delete_by_kfp_pipeline_id(self, kfp_pipeline_id: str):
+    def delete_by_kfp_pipeline_name(self, pipeline_name: str):
         stmt = delete(MlopsKfpStage).where(
-            MlopsKfpStage.kfp_pipeline_id==kfp_pipeline_id
+            MlopsKfpStage.pipeline_name==pipeline_name
         )
         session.execute(stmt)
 
