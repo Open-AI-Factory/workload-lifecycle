@@ -23,10 +23,13 @@ def _wrap_kfp_error[**P, R](func: Callable[P, R]) -> Callable[P, R]:
             return func(*args, **kwargs)
         except ApiException as e:
             raise KFPApiException(str(e)) from e
+        except Exception as e:
+            raise KFPApiException(str(e)) from e
     return wrapper
 
 
 class KFPClient:
+    @_wrap_kfp_error
     def __init__(self, namespace: str | None = None):
         self._namespace = namespace
         self.host = f"http://{config.KFP_HOST}:{config.KFP_PORT}"

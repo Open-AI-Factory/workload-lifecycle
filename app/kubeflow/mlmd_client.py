@@ -23,6 +23,7 @@ def _wrap_mlmd_error[**P, R](func: Callable[P, R]) -> Callable[P, R]:
 
 
 class MLMDClient:
+    @_wrap_mlmd_error
     def __init__(self):
         cfg = metadata_store_pb2.MetadataStoreClientConfig(
             host=config.MLMD_HOST,

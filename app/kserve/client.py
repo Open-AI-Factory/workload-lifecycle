@@ -3,9 +3,10 @@ from typing import Callable
 
 from kubernetes import client as k8s_client, config as k8s_config
 from kubernetes.client.exceptions import ApiException
+from kubernetes.config.config_exception import ConfigException
 
 from app.core.config import config
-from app.kserve.client_exception import KserveApiException
+from app.kserve.client_exception import KserveApiException, KserveConnectException
 
 
 _KSERVE_GROUP = "serving.kserve.io"
@@ -20,10 +21,15 @@ def _warp_kserve_error[**P, R](func: Callable[P, R]) -> Callable[P, R]:
             return func(*args, **kwargs)
         except ApiException as e:
             raise KserveApiException(str(e)) from e
+        except ConfigException as e:
+            raise KserveConnectException(str(e)) from e
+        except Exception as e:
+            raise KserveApiException(str(e)) from e
     return wrapper
 
 
 class KserveClient:
+    @_warp_kserve_error
     def __init__(self):
         if config.ENV == "local":
             cfg = k8s_client.Configuration()
