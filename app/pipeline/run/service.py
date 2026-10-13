@@ -10,12 +10,15 @@ from app.pipeline.run.schema import PipelineRunCreate, PipelineRunInfoRead, Pipe
 from app.pipeline.run.tasks import (
     kfp_run_task,
     kfp_poll_task,
+    kserve_run_task,
+    kserve_poll_task,
     pipeline_succeeded_task,
     pipeline_failed_task,
 )
 from app.pipeline.template import pipeline_template_service
-from app.kubeflow.run import kfp_run_service
 from app.pipeline.template.exception import NotFoundTemplateException
+from app.kubeflow.run import kfp_run_service
+from app.kserve.run import kserve_run_service
 
 
 class PipelineRunService():
@@ -34,7 +37,9 @@ class PipelineRunService():
         kfp_run_info = mapper.to_kfp_run_info_schema(run_model=run_model)
         kfp_run_service.create_pending_kfp_run(run_info=kfp_run_info, kfp_run=run.mlops_kfp_stage)
 
-        # TODO: mlops_serving
+        # mlops_serving
+        kserve_run_info = mapper.to_kserve_run_info_schema(run_model=run_model)
+        kserve_run_service.create_pending_kserve_run(run_info=kserve_run_info)
 
 
     @transactional
@@ -75,14 +80,10 @@ class PipelineRunService():
 
         # TODO: devops
 
-        # mlops_kfp
-        kfp_run = kfp_run_service.get_kfp_run(run_id=id)
-
-        # TODO: mlops_serving
-
         return PipelineRunRead(
             run_info=mapper.to_run_schema(run_model=run_model),
-            mlops_kfp_stage=kfp_run,
+            mlops_kfp_stage=kfp_run_service.get_kfp_run(run_id=id),
+            mlops_serving_stage=kserve_run_service.get_kserve_run(template_id=run_model.template_id),
         )
 
 
@@ -94,15 +95,19 @@ class PipelineRunService():
         run_model.status = RunStatus.RUNNING
 
         run_chain = chain(
+            # TODO: devops stage
+
             kfp_run_task.si(run_model.id, run_model.template_id, run_model.name),
             kfp_poll_task.si(run_model.id),
+            kserve_run_task.si(run_model.id, run_model.template_id),
+            kserve_poll_task.si(run_model.id),
+            
+        ).on_error(
+            pipeline_failed_task.s(id)
         )
 
-        # .link()는 콜백(인자)을 반환하고 .on_error()는 체인을 반환해서 fluent 연결 불가능
-
-        # 성공 시 task
+        # .link()는 콜백(인자)을 반환해서 fluent 연결 불가능
         run_chain.link(pipeline_succeeded_task.si(id))
-        # 오류 시 task
-        run_chain.on_error(pipeline_failed_task.s(id))
+        
         # chain 실행
         run_chain.apply_async()

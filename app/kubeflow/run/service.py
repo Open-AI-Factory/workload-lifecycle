@@ -82,7 +82,7 @@ class KFPRunService():
 
 
     def get_kfp_run(self, run_id: int) -> MlopsKfpStageRunRead | None:
-        """KFP 실행 조회"""
+        """KFP 실행 데이터 조회"""
 
         kfp_run_model = self.repo.get_by_pipeline_run_id(pipeline_run_id=run_id)
         if kfp_run_model is None:
@@ -175,6 +175,7 @@ class KFPRunService():
 
         # 실행 요청 성공 -> 응답의 실제 state로 DB 업데이트
         kfp_run_model.kfp_run_id = kfp_run_resp.run_id
+        kfp_run_model.started_at = kfp_run_resp.scheduled_at
         kfp_run_model.kfp_state = kfp_run_resp.state
         kfp_run_model.status = _KFP_STATE_TO_RUN_STATUS.get(kfp_run_resp.state, RunStatus.PENDING)
 
@@ -192,11 +193,10 @@ class KFPRunService():
             kfp_run_model.error = str(e.message)
             return RunStatus.FAILED
 
-        # DB 업데이트 (started_at/finished_at/error는 KFP 응답값 그대로, 미도달이면 None)
+        # DB 업데이트 (finished_at/error는 KFP 응답값 그대로, 미도달이면 None)
         status = _KFP_STATE_TO_RUN_STATUS.get(kfp_run_resp.state, RunStatus.PENDING)
         kfp_run_model.status = status
         kfp_run_model.kfp_state = kfp_run_resp.state
-        kfp_run_model.started_at = kfp_run_resp.scheduled_at
         kfp_run_model.finished_at = kfp_run_resp.finished_at
         kfp_run_model.error = kfp_run_resp.error.message if kfp_run_resp.error else None
 

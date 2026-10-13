@@ -22,6 +22,7 @@ def to_stage_schema(serving_model: MlopsServingStage) -> MlopsServingStageRead:
     return MlopsServingStageRead(
         id=serving_model.id,
         isvc_name=serving_model.isvc_name,
+        pipeline_version=serving_model.pipeline_version,
         k8s_namespace=serving_model.k8s_namespace,
         model_format=serving_model.model_format,
         k8s_service_account=serving_model.k8s_service_account,

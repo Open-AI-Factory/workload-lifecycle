@@ -1,0 +1,155 @@
+from sqlalchemy import func
+
+from app.core.db import transactional, transactional_new
+from app.core.enums import RunStatus
+from app.kserve.client import KserveClient
+from app.kserve.client_exception import KserveApiException, KserveConnectException
+from app.kserve.run import mapper
+from app.kserve.run.repository import KserveRunRepository
+from app.kserve.run.schema import KserveRunInfo
+from app.kserve.template import kserve_template_service
+from app.kserve.template.schema import MlopsServingStageRead
+from app.kubeflow.run import kfp_run_service
+
+
+# isvc 실패를 나타내는 modelStatus enum (0.18 확인)
+_MODEL_FAILED_TRANSITIONS = {"BlockedByFailedLoad", "InvalidSpec"}
+_MODEL_FAILED_STATES = {"LoadFailed", "FailedToLoad"}
+
+
+class KserveRunService():
+    def __init__(self, repo: KserveRunRepository):
+        self.repo = repo
+
+
+    def validate_run(self):
+        pass
+
+
+    def create_pending_kserve_run(self, run_info: KserveRunInfo):
+        """Kserve 요청 없이 DB 정보만 생성"""
+
+        kserve_template = kserve_template_service.get_kserve_version(template_id=run_info.template_id)
+        if kserve_template is None:
+            return None
+
+        self.repo.create(mapper.to_run_model(run_info=run_info, kserve_template=kserve_template))
+
+
+    def get_kserve_run(self, template_id: int) -> MlopsServingStageRead:
+        """Kserve 실행 데이터 조회 (템플릿과 내용 동일)"""
+
+        return kserve_template_service.get_kserve_version(template_id=template_id)
+
+
+    def get_kserve_run_detail(self, id: int):
+        """Kserve 실행 상세 조회"""
+        pass
+
+
+    def _parse_run_status(self, isvc_data: dict) -> tuple[RunStatus, str]:
+        """isvc status(conditions & modelStatus 체크) -> (RunStatus, 판단 근거가 된 실제 state)"""
+        status = isvc_data.get("status", {})
+        model_status = status.get("modelStatus", {})
+        transition = model_status.get("transitionStatus")
+        active_state = model_status.get("states", {}).get("activeModelState")
+
+        # Ready condition이 True면 서빙 준비 완료
+        ready = next((c for c in status.get("conditions", []) if c.get("type") == "Ready"), None)
+        if ready is not None and ready.get("status") == "True":
+            return RunStatus.SUCCEEDED, active_state or "Ready"
+
+        # modelStatus가 실패 enum이면 FAILED
+        if transition in _MODEL_FAILED_TRANSITIONS or active_state in _MODEL_FAILED_STATES:
+            return RunStatus.FAILED, transition if transition in _MODEL_FAILED_TRANSITIONS else active_state
+
+        # 그 외 (status 없음 / 프로비저닝 중) -> RUNNING
+        return RunStatus.RUNNING, active_state or transition or "Unknown"
+
+
+    @transactional_new
+    def request_kserve_run(self, run_id: int, template_id: int) -> None:
+        """Kserve isvc 생성/실행 요청 + 상태 업데이트 (celery run task)"""
+
+        kserve_run_model = self.repo.get_by_pipeline_run_id(pipeline_run_id=run_id)
+        kserve_template = kserve_template_service.get_kserve_version(template_id=template_id)
+
+        # model uri 파싱 (KFP 결과) — get_kfp_run_detail의 component/output param명으로 uri 추출
+        # TODO: model registry 기능 추가 후 대체 필요
+        kfp_run = kfp_run_service.get_kfp_run(run_id=run_id)
+        component_runs = kfp_run_service.get_kfp_run_detail(id=kfp_run.id)
+        model_uri = next(
+            (
+                param.uri
+                for component in component_runs
+                if component.name == kserve_template.model_artifact_component_name
+                for param in component.artifact_params
+                if param.name == kserve_template.model_artifact_param_name
+                and param.direction_type == "Output"
+            ),
+            None,
+        )
+        if model_uri is None:
+            raise ValueError("model artifact not found in KFP run")
+
+        kserve_storage_uri = model_uri.replace("minio://", "s3://", 1)
+        kserve_isvc_name = f"{kserve_template.isvc_name}-v{kserve_template.pipeline_version}"
+
+        kserve_client = KserveClient()
+        kserve_run_resp = kserve_client.create_or_patch_isvc(
+            k8s_namespace=kserve_template.k8s_namespace,
+            isvc_name=kserve_isvc_name,
+            model_format=kserve_template.model_format,
+            storage_uri=kserve_storage_uri,
+            k8s_service_account=kserve_template.k8s_service_account,
+            min_replicas=kserve_template.min_replicas,
+            max_replicas=kserve_template.max_replicas,
+        )
+
+        # DB 업데이트 — 생성한 isvc 정보 기록 (실제 Ready 여부는 sync_kserve_run_status poll에서 동기화)
+        kserve_run_model.kserve_isvc_name = kserve_isvc_name
+        kserve_run_model.kserve_storage_uri = kserve_storage_uri
+
+        _, kserve_state = self._parse_run_status(kserve_run_resp)
+        kserve_run_model.status = RunStatus.RUNNING
+        kserve_run_model.kserve_state = kserve_state
+        kserve_run_model.started_at = func.now()
+
+
+    @transactional_new
+    def sync_kserve_run_status(self, run_id: int) -> RunStatus:
+        """Kserve isvc 실제 상태 조회 -> DB 동기화 + RunStatus 반환 (celery poll task)"""
+
+        kserve_run_model = self.repo.get_by_pipeline_run_id(pipeline_run_id=run_id)
+
+        try:
+            isvc = KserveClient().get_isvc(
+                k8s_namespace=kserve_run_model.k8s_namespace,
+                isvc_name=kserve_run_model.kserve_isvc_name,
+            )
+        except (KserveApiException, KserveConnectException) as e:
+            kserve_run_model.status = RunStatus.FAILED
+            kserve_run_model.error = str(e.message)
+            kserve_run_model.finished_at = func.now()
+            return RunStatus.FAILED
+
+        status, kserve_state = self._parse_run_status(isvc)
+        kserve_run_model.status = status
+        kserve_run_model.kserve_state = kserve_state
+
+        if status == RunStatus.FAILED:
+            isvc_status = isvc.get("status", {})
+            error_message = isvc_status.get("modelStatus", {}).get("lastFailureInfo", {}).get("message")
+            if not error_message:
+                failed_condition = next(
+                    (c for c in isvc_status.get("conditions", []) if c.get("status") == "False"),
+                    None,
+                )
+                if failed_condition is not None:
+                    error_message = failed_condition.get("message") or failed_condition.get("reason")
+            kserve_run_model.error = error_message
+        if status in (RunStatus.SUCCEEDED, RunStatus.FAILED):
+            kserve_run_model.finished_at = func.now()
+
+        return status
+

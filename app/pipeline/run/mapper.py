@@ -1,4 +1,5 @@
 from app.core.enums import RunStatus
+from app.kserve.run.schema import KserveRunInfo
 from app.kubeflow.run.schema import KfpRunInfo
 from app.pipeline.run.model import PipelineRun
 from app.pipeline.run.schema import PipelineRunCreate, PipelineRunInfoRead
@@ -18,6 +19,15 @@ def to_run_model(run: PipelineRunCreate, template: PipelineTemplateRead) -> Pipe
 
 def to_kfp_run_info_schema(run_model: PipelineRun) -> KfpRunInfo:
     return KfpRunInfo(
+        id=run_model.id,
+        template_id=run_model.template_id,
+        name=run_model.name,
+        description=run_model.description,
+    )
+
+
+def to_kserve_run_info_schema(run_model: PipelineRun) -> KserveRunInfo:
+    return KserveRunInfo(
         id=run_model.id,
         template_id=run_model.template_id,
         name=run_model.name,

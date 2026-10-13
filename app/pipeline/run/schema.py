@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from app.core.enums import RunStatus
+from app.kserve.template.schema import MlopsServingStageRead
 from app.kubeflow.run.schema import MlopsKfpStageRunCreate, MlopsKfpStageRunRead
 
 
@@ -18,7 +19,7 @@ class PipelineRunCreate(BaseModel):
     run_info: PipelineRunInfo
     devops_stage: None = None
     mlops_kfp_stage: MlopsKfpStageRunCreate | None = None
-    mlops_serving_stage: None = None
+    mlops_serving_stage: None = None    # 템플릿 내용 그대로 사용
 
 
 class PipelineRunInfoRead(PipelineRunInfo):
@@ -35,4 +36,4 @@ class PipelineRunRead(BaseModel):
     run_info: PipelineRunInfoRead
     devops_stage: None = None
     mlops_kfp_stage: MlopsKfpStageRunRead | None = None
-    mlops_serving_stage: None = None
+    mlops_serving_stage: MlopsServingStageRead | None = None    # 템플릿 내용 그대로 사용

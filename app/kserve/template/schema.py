@@ -13,7 +13,7 @@ class MlopsServingStageCreate(BaseModel):
     isvc_name: str
     k8s_namespace: str | None = None
     model_format: str
-    k8s_service_account: str | None = None
+    k8s_service_account: str
     min_replicas: int | None = None
     max_replicas: int | None = None
     model_artifact_component_name: str
@@ -22,3 +22,4 @@ class MlopsServingStageCreate(BaseModel):
 
 class MlopsServingStageRead(MlopsServingStageCreate):
     id: int
+    pipeline_version: int

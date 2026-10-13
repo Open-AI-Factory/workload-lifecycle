@@ -6,6 +6,7 @@ from app.core.celery import celery_app
 from app.core.db import transactional_new
 from app.core.enums import RunStatus
 from app.kubeflow.run import kfp_run_service
+from app.kserve.run import kserve_run_service
 from app.pipeline.run.repository import PipelineRunRepositroy
 
 
@@ -31,6 +32,9 @@ def set_polling_task(status_func, stage_name, interval=30, max_retries=None) -> 
 # stage 태스크 생성
 kfp_run_task = set_task(kfp_run_service.request_kfp_run, "kfp")
 kfp_poll_task = set_polling_task(kfp_run_service.sync_kfp_run_status, "kfp", interval=15)
+
+kserve_run_task = set_task(kserve_run_service.request_kserve_run, "kserve")
+kserve_poll_task = set_polling_task(kserve_run_service.sync_kserve_run_status, "kserve", interval=15)
 
 
 @celery_app.task(name="pipeline.succeeded")

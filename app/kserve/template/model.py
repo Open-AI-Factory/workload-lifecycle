@@ -11,7 +11,7 @@ class MlopsServingStage(Base):
     pipeline_name = Column(String(255), nullable=False)
     pipeline_version = Column(Integer, nullable=False)
     k8s_namespace = Column(String(255), nullable=True)
-    k8s_service_account = Column(String(255), nullable=True)
+    k8s_service_account = Column(String(255), nullable=False)
     isvc_name = Column(String(255), nullable=False)
     model_format = Column(String(50), nullable=False)
     min_replicas = Column(Integer, nullable=True)
