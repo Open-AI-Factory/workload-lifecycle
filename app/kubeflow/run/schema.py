@@ -24,7 +24,7 @@ class KfpRunParameter(BaseModel):
 
 
 class MlopsKfpStageRunCreate(BaseModel):
-    k8s_service_account: str | None = None
+    k8s_service_account: str | None = None  # harbor secret용 sa (프로젝트가 public인 경우 null 가능)
     image_tags: list[KfpRunComponentImage]
     pipeline_params: list[KfpRunParameter]
     enable_caching: bool = True
