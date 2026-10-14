@@ -12,8 +12,14 @@ class KserveRunInfo(BaseModel):
     description: str | None = None
 
 
-class MlopsServingStageRunDetailRead(BaseModel):
+class MlopsServingStageRunRead(BaseModel):
     id: int
+    isvc_name: str
+    model_format: str
+    min_replicas: int | None
+    max_replicas: int | None
+    k8s_namespace: str | None
+    k8s_service_account: str
     kserve_isvc_name: str | None
     kserve_storage_uri: str | None
     kserve_state: str | None
@@ -21,3 +27,7 @@ class MlopsServingStageRunDetailRead(BaseModel):
     error: str | None
     started_at: datetime | None
     finished_at: datetime | None
+
+
+class MlopsServingStageRunDetailRead(BaseModel):
+    pass

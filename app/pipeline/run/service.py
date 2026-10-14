@@ -83,7 +83,7 @@ class PipelineRunService():
         return PipelineRunRead(
             run_info=mapper.to_run_schema(run_model=run_model),
             mlops_kfp_stage=kfp_run_service.get_kfp_run(run_id=id),
-            mlops_serving_stage=kserve_run_service.get_kserve_run(template_id=run_model.template_id),
+            mlops_serving_stage=kserve_run_service.get_kserve_run(run_id=id),
         )
 
 
@@ -97,6 +97,7 @@ class PipelineRunService():
         run_chain = chain(
             # TODO: devops stage
 
+            # TODO: 스테이지마다 none이면 pass
             kfp_run_task.si(run_model.id, run_model.template_id, run_model.name),
             kfp_poll_task.si(run_model.id),
             kserve_run_task.si(run_model.id, run_model.template_id),

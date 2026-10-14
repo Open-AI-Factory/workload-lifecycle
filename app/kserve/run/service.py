@@ -6,9 +6,8 @@ from app.kserve.client import KserveClient
 from app.kserve.client_exception import KserveApiException, KserveConnectException
 from app.kserve.run import mapper
 from app.kserve.run.repository import KserveRunRepository
-from app.kserve.run.schema import KserveRunInfo
+from app.kserve.run.schema import KserveRunInfo, MlopsServingStageRunRead
 from app.kserve.template import kserve_template_service
-from app.kserve.template.schema import MlopsServingStageRead
 from app.kubeflow.run import kfp_run_service
 
 
@@ -36,10 +35,13 @@ class KserveRunService():
         self.repo.create(mapper.to_run_model(run_info=run_info, kserve_template=kserve_template))
 
 
-    def get_kserve_run(self, template_id: int) -> MlopsServingStageRead:
-        """Kserve 실행 데이터 조회 (템플릿과 내용 동일)"""
+    def get_kserve_run(self, run_id: int) -> MlopsServingStageRunRead:
+        """Kserve 실행 데이터 조회"""
 
-        return kserve_template_service.get_kserve_version(template_id=template_id)
+        run_model = self.repo.get_by_pipeline_run_id(pipeline_run_id=run_id)
+        if run_model is None:
+            return None
+        return mapper.to_run_schema(kserve_run_model=run_model)
 
 
     def get_kserve_run_detail(self, id: int):
