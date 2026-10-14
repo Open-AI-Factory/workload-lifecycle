@@ -1,0 +1,101 @@
+import test_notebook  # shared test-only environment, configured before app import
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from fastapi import HTTPException
+from kubernetes.client.exceptions import ApiException
+from app.notebook.catalog import images, parse_images
+from app.notebook.cluster import manifest
+from app.notebook.schema import Git
+from app.notebook.gitlab import provision, cleanup
+from app.gitlab.client import GitLabClient, GitLabError
+from app.core.config import config
+from pydantic import ValidationError
+
+CONFIG = '''spawnerFormDefaults:
+  image:
+    value: jupyter:v1
+    options: [jupyter:v1, jupyter:v1]
+  imageGroupOne:
+    options: [vscode:v1]
+'''
+
+
+class IntegrationTests(unittest.TestCase):
+    def test_catalog_groups_and_duplicates(self):
+        result = parse_images(CONFIG)
+        self.assertEqual(len(result), 2)
+        self.assertTrue(result[0]["default"])
+        self.assertEqual(result[1]["ide"], "vscode")
+
+    def test_invalid_catalog_is_not_allowed(self):
+        with self.assertRaises(HTTPException):
+            parse_images("spawnerFormDefaults: {image: {options: bad}}")
+
+    def test_configmap_ambiguity(self):
+        cluster = Mock()
+        cm = SimpleNamespace(data={"spawner_ui_config.yaml": CONFIG})
+        cluster.core.list_namespaced_config_map.return_value.items = [cm, cm]
+        with self.assertRaises(HTTPException):
+            images(cluster)
+
+    def test_configmap_loaded(self):
+        cluster = Mock()
+        cluster.core.list_namespaced_config_map.return_value.items = [SimpleNamespace(data={"spawner_ui_config.yaml": CONFIG})]
+        self.assertEqual(images(cluster)[0]["value"], "jupyter:v1")
+
+    def test_managed_git_contract(self):
+        self.assertTrue(Git(projectName="training", createIfMissing=True).createIfMissing)
+        with self.assertRaises(ValidationError):
+            Git(projectName="training", repositoryUrl="https://example.com/repo.git")
+        with self.assertRaises(ValidationError):
+            Git(repositoryUrl="https://example.com/repo.git", createIfMissing=True)
+
+    def test_push_credentials_are_mounted_only_when_enabled(self):
+        spec = test_notebook.spec()
+        spec["git"].update(credentialSecret="project-secret", pushEnabled=True)
+        pod = manifest("nb", "ns", spec, "git-image")["spec"]["template"]["spec"]
+        self.assertIn({"name": "GIT_ASKPASS", "value": "/git-auth/askpass"}, pod["containers"][0]["env"])
+        self.assertTrue(any(m["name"] == "git-auth" for m in pod["containers"][0]["volumeMounts"]))
+
+    def test_project_lookup_before_create(self):
+        api = object.__new__(GitLabClient)
+        api.base = "https://git.example.com"
+        api.request = Mock(return_value={"id": 7, "path_with_namespace": "team/repo", "http_url_to_repo": "https://git.example.com/team/repo.git"})
+        self.assertEqual(api.ensure_project("team/repo", True)["id"], 7)
+        self.assertEqual(api.request.call_count, 1)
+
+    def test_missing_project_without_create(self):
+        api = object.__new__(GitLabClient)
+        api.base = "https://git.example.com"
+        api.request = Mock(return_value=None)
+        with self.assertRaises(GitLabError):
+            api.ensure_project("team/repo", False)
+
+    def test_provision_secret_not_token_in_spec(self):
+        row = test_notebook.row("RUNNING")
+        row.spec["git"].update(projectName="repo", projectPath="team/repo", createIfMissing=True, credentialSecret="nb-git")
+        cluster, api = Mock(), Mock()
+        cluster.core.read_namespaced_secret.side_effect = ApiException(status=404)
+        api.ensure_group.return_value = {"id": 2}
+        api.ensure_project.return_value = {"id": 7}
+        api.project_token.return_value = {"id": 9, "token": "test-project-token", "expires_at": "2099-01-01"}
+        with patch.object(config, "GITLAB_NOTEBOOK_TOKEN_ACCESS_LEVEL", 30), patch.object(config, "GITLAB_NOTEBOOK_TOKEN_TTL_DAYS", 7):
+            provision(row, cluster, api)
+        body = cluster.core.create_namespaced_secret.call_args.args[1]
+        self.assertEqual(body["stringData"]["token"], "test-project-token")
+        self.assertNotIn("test-project-token", str(row.spec))
+
+    def test_cleanup_revokes_token_not_repository(self):
+        row = test_notebook.row("DELETED")
+        row.spec["git"].update(projectName="repo", credentialSecret="nb-git")
+        cluster, api = Mock(), Mock()
+        cluster.core.read_namespaced_secret.return_value = SimpleNamespace(metadata=SimpleNamespace(
+            labels={"wlm-notebook": row.id, "wlm-owner": "owner", "gitlab-project": "7"}, annotations={"gitlab-token-id": "9"}))
+        cleanup(row, cluster, api)
+        api.revoke.assert_called_once_with(7, 9)
+        cluster.core.delete_namespaced_secret.assert_called_once_with("nb-git", "test")
+
+
+if __name__ == "__main__":
+    unittest.main()

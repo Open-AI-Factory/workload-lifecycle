@@ -1,4 +1,6 @@
 from contextlib import asynccontextmanager
+import asyncio
+import contextlib
 
 from fastapi import FastAPI, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,7 +21,15 @@ from app.endpoint import router
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    yield
+    from app.notebook.service import worker
+    task = asyncio.create_task(worker()) if config.NOTEBOOK_NAMESPACE or config.NOTEBOOK_WORKSPACE_NAMESPACES else None
+    try:
+        yield
+    finally:
+        if task:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
 
 def init_routers(app: FastAPI) -> None:

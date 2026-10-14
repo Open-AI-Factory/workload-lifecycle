@@ -2,6 +2,7 @@ import os
 from typing import Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import SecretStr
 
 
 ENVS  = ["local", "dev", "prod"]
@@ -19,6 +20,7 @@ class Config(BaseSettings):
     DB_DATABASE_NAME: str
 
     K8S_HOST: str | None = None
+    NOTEBOOK_KUBECONFIG: str | None = None
     K8S_TOKEN: str | None = None
 
     REDIS_HOST: str
@@ -38,6 +40,36 @@ class Config(BaseSettings):
 
     JWT_SECRET_KEY: str
     JWT_ALGORITHM: str
+    NOTEBOOK_USERINFO_URL: str = ""
+    NOTEBOOK_NAMESPACE: str = ""
+    NOTEBOOK_DEFAULT_WORKSPACE_ID: str = "default"
+    NOTEBOOK_WORKSPACE_ENABLED: bool = False
+    NOTEBOOK_WORKSPACE_NAMESPACES: dict[str, str] = {}
+    NOTEBOOK_IMAGES: list[str] = []
+    NOTEBOOK_STORAGE_CLASSES: list[str] = []
+    NOTEBOOK_MAX_GPU: int = 0
+    NOTEBOOK_MAX_CPU: float = 32
+    NOTEBOOK_MAX_MEMORY_GI: float = 128
+    NOTEBOOK_SYNC_SECONDS: int = 10
+    NOTEBOOK_OPERATION_TIMEOUT: int = 300
+    NOTEBOOK_PUBLIC_BASE_URL: str = ""
+    NOTEBOOK_GIT_HOSTS: list[str] = []
+    NOTEBOOK_GIT_IMAGE: str = ""
+    NOTEBOOK_IMAGE_SOURCE: str = "CONFIGMAP"
+    NOTEBOOK_CONFIGMAP_NAMESPACE: str = "kubeflow"
+    NOTEBOOK_CONFIGMAP_NAME: str = ""
+    NOTEBOOK_CONFIGMAP_SELECTOR: str = "app=jupyter-web-app"
+    GITLAB_URL: str = "https://gitlab.example.com:31543"
+    GITLAB_API_TOKEN: SecretStr = SecretStr("")
+    GITLAB_NAMESPACE_ID: int = 0
+    GITLAB_NAMESPACE_PATH: str = "default"
+    # Opt in after the Notebook token role/lifetime are approved and configured.
+    NOTEBOOK_GITLAB_AUTO_LINK: bool = False
+    GITLAB_TENANT_GROUP_PATHS: dict[str, str] = {}
+    GITLAB_NOTEBOOK_TOKEN_ACCESS_LEVEL: int = 0
+    GITLAB_NOTEBOOK_TOKEN_TTL_DAYS: int = 0
+    GITLAB_CA_FILE: str = ""
+    GITLAB_CA_SECRET: str = ""
 
 
 class FileConfig(Config):
