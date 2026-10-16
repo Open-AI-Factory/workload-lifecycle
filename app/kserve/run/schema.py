@@ -29,5 +29,8 @@ class MlopsServingStageRunRead(BaseModel):
     finished_at: datetime | None
 
 
-class MlopsServingStageRunDetailRead(BaseModel):
-    pass
+class KserveRunDetailRead(BaseModel):
+    url: str | None
+    internal_url: str | None
+    runtime_name: str | None
+    deployment_mode: str | None

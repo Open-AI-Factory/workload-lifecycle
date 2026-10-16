@@ -14,3 +14,7 @@ class KserveRunRepository():
     def get_by_pipeline_run_id(self, pipeline_run_id: int) -> MlopsServingStageRun | None:
         stmt = select(MlopsServingStageRun).where(MlopsServingStageRun.pipeline_run_id == pipeline_run_id)
         return session.scalar(stmt)
+
+
+    def get_by_id(self, id: int) -> MlopsServingStageRun | None:
+        return session.get(MlopsServingStageRun, id)

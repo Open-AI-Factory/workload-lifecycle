@@ -6,7 +6,8 @@ from app.kserve.client import KserveClient
 from app.kserve.client_exception import KserveApiException, KserveConnectException
 from app.kserve.run import mapper
 from app.kserve.run.repository import KserveRunRepository
-from app.kserve.run.schema import KserveRunInfo, MlopsServingStageRunRead
+from app.kserve.run.schema import KserveRunDetailRead, KserveRunInfo, MlopsServingStageRunRead
+from app.kserve.run.exception import NotFoundKserveRunException, NotFoundModelUriException
 from app.kserve.template import kserve_template_service
 from app.kubeflow.run import kfp_run_service
 
@@ -44,29 +45,39 @@ class KserveRunService():
         return mapper.to_run_schema(kserve_run_model=run_model)
 
 
-    def get_kserve_run_detail(self, id: int):
+    def get_kserve_run_detail(self, id: int) -> KserveRunDetailRead:
         """Kserve 실행 상세 조회"""
-        pass
+
+        kserve_run_model = self.repo.get_by_id(id=id)
+        if kserve_run_model is None:
+            raise NotFoundKserveRunException
+
+        isvc = KserveClient().get_isvc(
+            k8s_namespace=kserve_run_model.k8s_namespace,
+            isvc_name=kserve_run_model.kserve_isvc_name,
+        )
+        return mapper.to_run_detail_schema(data=isvc)
 
 
     def _parse_run_status(self, isvc_data: dict) -> tuple[RunStatus, str]:
         """isvc status(conditions & modelStatus 체크) -> (RunStatus, 판단 근거가 된 실제 state)"""
         status = isvc_data.get("status", {})
-        model_status = status.get("modelStatus", {})
-        transition = model_status.get("transitionStatus")
-        active_state = model_status.get("states", {}).get("activeModelState")
+        model_states = status.get("modelStatus", {})
+        
+        model_trans_status = model_states.get("transitionStatus")
+        active_model_status = model_states.get("states", {}).get("activeModelState")
 
-        # Ready condition이 True면 서빙 준비 완료
+        # Ready condition이 True면 성공
         ready = next((c for c in status.get("conditions", []) if c.get("type") == "Ready"), None)
         if ready is not None and ready.get("status") == "True":
-            return RunStatus.SUCCEEDED, active_state or "Ready"
+            return RunStatus.SUCCEEDED, active_model_status or "Ready"
 
-        # modelStatus가 실패 enum이면 FAILED
-        if transition in _MODEL_FAILED_TRANSITIONS or active_state in _MODEL_FAILED_STATES:
-            return RunStatus.FAILED, transition if transition in _MODEL_FAILED_TRANSITIONS else active_state
+        # modelStatus가 failed enum이면 실패
+        if model_trans_status in _MODEL_FAILED_TRANSITIONS or active_model_status in _MODEL_FAILED_STATES:
+            return RunStatus.FAILED, model_trans_status if model_trans_status in _MODEL_FAILED_TRANSITIONS else active_model_status
 
         # 그 외 (status 없음 / 프로비저닝 중) -> RUNNING
-        return RunStatus.RUNNING, active_state or transition or "Unknown"
+        return RunStatus.RUNNING, active_model_status or model_trans_status or "Unknown"
 
 
     @transactional_new
@@ -92,7 +103,7 @@ class KserveRunService():
             None,
         )
         if model_uri is None:
-            raise ValueError("model artifact not found in KFP run")
+            raise NotFoundModelUriException
 
         kserve_storage_uri = model_uri.replace("minio://", "s3://", 1)
         kserve_isvc_name = f"{kserve_template.isvc_name}-v{kserve_template.pipeline_version}"
@@ -144,7 +155,11 @@ class KserveRunService():
             error_message = isvc_status.get("modelStatus", {}).get("lastFailureInfo", {}).get("message")
             if not error_message:
                 failed_condition = next(
-                    (c for c in isvc_status.get("conditions", []) if c.get("status") == "False"),
+                    (
+                        c
+                        for c in isvc_status.get("conditions", [])
+                        if c.get("status") == "False" and ("message" in c or "reason" in c)
+                    ),
                     None,
                 )
                 if failed_condition is not None:

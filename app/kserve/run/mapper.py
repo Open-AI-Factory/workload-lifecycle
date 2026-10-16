@@ -1,6 +1,6 @@
 from app.core.enums import RunStatus
 from app.kserve.run.model import MlopsServingStageRun
-from app.kserve.run.schema import KserveRunInfo, MlopsServingStageRunRead
+from app.kserve.run.schema import KserveRunDetailRead, KserveRunInfo, MlopsServingStageRunRead
 from app.kserve.template.schema import MlopsServingStageRead
 
 
@@ -33,4 +33,15 @@ def to_run_schema(kserve_run_model: MlopsServingStageRun) -> MlopsServingStageRu
         error=kserve_run_model.error,
         started_at=kserve_run_model.started_at,
         finished_at=kserve_run_model.finished_at,
+    )
+
+
+def to_run_detail_schema(data: dict) -> KserveRunDetailRead:
+    isvc_status: dict = data.get("status", {})
+    
+    return KserveRunDetailRead(
+        url=isvc_status.get("url"),
+        internal_url=isvc_status.get("address", {}).get("url"),
+        cluster_serving_runtime_name=isvc_status.get("clusterServingRuntimeName"),
+        deployment_mode=isvc_status.get("deploymentMode"),
     )
