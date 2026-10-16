@@ -42,6 +42,6 @@ def to_run_detail_schema(data: dict) -> KserveRunDetailRead:
     return KserveRunDetailRead(
         url=isvc_status.get("url"),
         internal_url=isvc_status.get("address", {}).get("url"),
-        cluster_serving_runtime_name=isvc_status.get("clusterServingRuntimeName"),
+        runtime_name=isvc_status.get("clusterServingRuntimeName"),
         deployment_mode=isvc_status.get("deploymentMode"),
     )
