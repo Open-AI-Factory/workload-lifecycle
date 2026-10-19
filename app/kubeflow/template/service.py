@@ -252,9 +252,10 @@ class KFPTemplateService():
         kfp_client = KFPClient(namespace=kfp_stage_model.k8s_namespace)
         kfp_client.delete_pipeline(kfp_pipeline_id=kfp_stage_model.kfp_pipeline_id)
 
-        file_dir = Path(config.KFP_FILE_BASE_DIR, str(kfp_stage_model.pipeline_template_id))
-        if file_dir.exists():
-            shutil.rmtree(file_dir)
+        # 버전마다 파일이 각자 다른 디렉터리에 저장되므로 전체 버전 조회 후 각각 정리
+        for version_model in self.repo.get_all_by_pipeline_name(pipeline_name=pipeline_name):
+            file_dir = Path(config.KFP_FILE_BASE_DIR, str(version_model.pipeline_template_id))
+            shutil.rmtree(file_dir, ignore_errors=True)
 
         self.repo.delete_by_kfp_pipeline_name(pipeline_name=kfp_stage_model.pipeline_name)
 

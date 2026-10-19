@@ -25,6 +25,13 @@ class KFPTemplateRepository():
         return session.scalar(stmt)
 
 
+    def get_all_by_pipeline_name(self, pipeline_name: str) -> list[MlopsKfpStage]:
+        stmt = select(MlopsKfpStage).where(
+            MlopsKfpStage.pipeline_name==pipeline_name
+        )
+        return session.scalars(stmt).all()
+
+
     def delete_by_kfp_pipeline_name(self, pipeline_name: str):
         stmt = delete(MlopsKfpStage).where(
             MlopsKfpStage.pipeline_name==pipeline_name
