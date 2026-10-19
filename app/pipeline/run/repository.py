@@ -24,3 +24,11 @@ class PipelineRunRepositroy():
     def exists_by_name(self, name: str, template_id: int) -> bool:
         stmt = select(exists().where(PipelineRun.name==name, PipelineRun.template_id==template_id))
         return session.scalar(stmt)
+
+
+    def exists_running_by_template_id(self, template_id: int) -> bool:
+        stmt = select(exists().where(
+            PipelineRun.template_id == template_id,
+            PipelineRun.status.not_in([RunStatus.SUCCEEDED, RunStatus.FAILED]),
+        ))
+        return session.scalar(stmt)

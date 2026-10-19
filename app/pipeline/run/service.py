@@ -3,7 +3,11 @@ from celery import chain
 from app.core.db import transactional, transactional_new
 from app.core.enums import RunStatus
 from app.pipeline.run import mapper
-from app.pipeline.run.exception import DuplicateRunNameException, NotFoundRunException
+from app.pipeline.run.exception import (
+    DuplicateRunNameException,
+    NotFoundRunException,
+    ConcurrentRunInProgressException,
+)
 from app.pipeline.run.model import PipelineRun
 from app.pipeline.run.repository import PipelineRunRepositroy
 from app.pipeline.run.schema import PipelineRunCreate, PipelineRunInfoRead, PipelineRunRead
@@ -27,7 +31,13 @@ class PipelineRunService():
 
 
     def _validate_stage_runs(self, run: PipelineRunCreate):
-        pass
+        # TODO: devops
+        
+        # mlops_kfp
+        kfp_run_service.validate_run(template_id=run.run_info.template_id, kfp_run=run.mlops_kfp_stage)
+
+        # mlops_serving
+        kserve_run_service.validate_run()
 
 
     def _create_stage_pending_runs(slef, run: PipelineRunCreate, run_model: PipelineRun):
@@ -53,6 +63,9 @@ class PipelineRunService():
 
         if self.repo.exists_by_name(name=run.run_info.name, template_id=run.run_info.template_id):
             raise DuplicateRunNameException
+
+        if self.repo.exists_running_by_template_id(template_id=template.pipeline_info.id):
+            raise ConcurrentRunInProgressException
 
         # stage validation
         self._validate_stage_runs(run=run)
@@ -94,16 +107,20 @@ class PipelineRunService():
         run_model = self.repo.get_by_id(id=id)
         run_model.status = RunStatus.RUNNING
 
-        run_chain = chain(
-            # TODO: devops stage
+        tasks = []
+        # TODO: devops stage
+        if kfp_run_service.has_kfp_run(run_id=id):
+            tasks += [
+                kfp_run_task.si(run_model.id, run_model.template_id, run_model.name),
+                kfp_poll_task.si(run_model.id),
+            ]
+        if kserve_run_service.has_kserve_run(run_id=id):
+            tasks += [
+                kserve_run_task.si(run_model.id, run_model.template_id),
+                kserve_poll_task.si(run_model.id),
+            ]
 
-            # TODO: 스테이지마다 none이면 pass
-            kfp_run_task.si(run_model.id, run_model.template_id, run_model.name),
-            kfp_poll_task.si(run_model.id),
-            kserve_run_task.si(run_model.id, run_model.template_id),
-            kserve_poll_task.si(run_model.id),
-            
-        ).on_error(
+        run_chain = chain(*tasks).on_error(
             pipeline_failed_task.s(id)
         )
 

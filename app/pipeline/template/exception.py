@@ -25,3 +25,9 @@ class InvalidRequestTemplateNameException(CustomException):
     code = HTTPStatus.UNPROCESSABLE_ENTITY
     error_code = 3003
     message = "Path pipeline name does not match with data"
+
+
+class EmptyPipelineTemplateException(CustomException):
+    code = HTTPStatus.UNPROCESSABLE_ENTITY
+    error_code = 3004
+    message = "Pipeline template must have at least one stage"

@@ -5,6 +5,7 @@ from app.pipeline.template.schema import PipelineInfoRead, PipelineTemplateCreat
 from app.pipeline.template.repository import PipelineTemplateRepository
 from app.pipeline.template.exception import (
     DuplicateTemplateNameException,
+    EmptyPipelineTemplateException,
     NotFoundTemplateException,
     MismatchTemplateNameException,
 )
@@ -18,13 +19,22 @@ class PipelineTemplateService():
 
 
     def _validate_stage_templates(self, template: PipelineTemplateCreate):
+        is_empty = True
+
         # TODO: devops
 
         # mlops_kfp
-        kfp_template_service.validate_template(pipeline_name=template.pipeline_info.name, kfp_stage=template.mlops_kfp_stage)
+        if template.mlops_kfp_stage is not None:
+            kfp_template_service.validate_template(pipeline_name=template.pipeline_info.name, kfp_stage=template.mlops_kfp_stage)
+            is_empty = False
 
         # mlops_serving
-        kserve_template_service.validate_template(pipeline_name=template.pipeline_info.name, serving_stage=template.mlops_serving_stage)
+        if template.mlops_serving_stage is not None:
+            kserve_template_service.validate_template(pipeline_name=template.pipeline_info.name, serving_stage=template.mlops_serving_stage)
+            is_empty = False
+
+        if is_empty:
+            raise EmptyPipelineTemplateException
 
 
     def _create_stage_templates(self, template: PipelineTemplateCreate, template_model: PipelineTemplate) -> PipelineTemplateRead:

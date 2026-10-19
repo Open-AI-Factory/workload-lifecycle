@@ -14,4 +14,8 @@ class DuplicateRunNameException(CustomException):
     error_code = 6001
     message = "Already used run name in pipeline"
 
-    
+
+class ConcurrentRunInProgressException(CustomException):
+    code = HTTPStatus.CONFLICT
+    error_code = 6002
+    message = "Another run for this pipeline template version is still in progress"

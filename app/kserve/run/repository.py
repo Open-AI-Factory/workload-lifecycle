@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import exists, select
 
 from app.core.db import session
 from app.kserve.run.model import MlopsServingStageRun
@@ -13,6 +13,11 @@ class KserveRunRepository():
 
     def get_by_pipeline_run_id(self, pipeline_run_id: int) -> MlopsServingStageRun | None:
         stmt = select(MlopsServingStageRun).where(MlopsServingStageRun.pipeline_run_id == pipeline_run_id)
+        return session.scalar(stmt)
+
+
+    def exists_by_pipeline_run_id(self, pipeline_run_id: int) -> bool:
+        stmt = select(exists().where(MlopsServingStageRun.pipeline_run_id == pipeline_run_id))
         return session.scalar(stmt)
 
 

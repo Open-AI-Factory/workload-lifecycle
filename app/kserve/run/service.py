@@ -23,7 +23,8 @@ class KserveRunService():
 
 
     def validate_run(self):
-        pass
+        # run은 템플릿을 조회하여 사용하기 때문에 validation 없음
+        ...
 
 
     def create_pending_kserve_run(self, run_info: KserveRunInfo):
@@ -34,6 +35,12 @@ class KserveRunService():
             return None
 
         self.repo.create(mapper.to_run_model(run_info=run_info, kserve_template=kserve_template))
+
+
+    def has_kserve_run(self, run_id: int) -> bool:
+        """해당 pipeline run에 Kserve 스테이지가 존재하는지"""
+
+        return self.repo.exists_by_pipeline_run_id(pipeline_run_id=run_id)
 
 
     def get_kserve_run(self, run_id: int) -> MlopsServingStageRunRead:

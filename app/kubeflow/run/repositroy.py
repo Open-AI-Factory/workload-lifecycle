@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import exists, select
 
 from app.core.db import session
 from app.kubeflow.run.model import MlopsKfpStageRun
@@ -15,6 +15,11 @@ class KFPRunRepository():
         stmt = select(MlopsKfpStageRun).where(
             MlopsKfpStageRun.pipeline_run_id == pipeline_run_id
         )
+        return session.scalar(stmt)
+
+
+    def exists_by_pipeline_run_id(self, pipeline_run_id: int) -> bool:
+        stmt = select(exists().where(MlopsKfpStageRun.pipeline_run_id == pipeline_run_id))
         return session.scalar(stmt)
 
 

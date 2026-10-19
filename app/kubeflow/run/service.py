@@ -29,7 +29,6 @@ _KFP_STATE_TO_RUN_STATUS = {
     "RUNTIME_STATE_UNSPECIFIED": RunStatus.PENDING,
 }
 
-
 _MLMD_TERMINAL_STATES = {"COMPLETE", "FAILED", "CACHED", "CANCELED"}
 
 
@@ -44,8 +43,8 @@ class KFPRunService():
         self.repo = repo
 
 
-    def validate_run(self, run_info: KfpRunInfo, kfp_run: MlopsKfpStageRunCreate | None) -> str:
-        kfp_template = kfp_template_service.get_kfp_version(template_id=run_info.template_id)
+    def validate_run(self, template_id: int, kfp_run: MlopsKfpStageRunCreate | None) -> None:
+        kfp_template = kfp_template_service.get_kfp_version(template_id=template_id)
 
         if (kfp_template is None) != (kfp_run is None):
             raise InvalidKFPRunRequestException
@@ -53,7 +52,29 @@ class KFPRunService():
         if kfp_template is None and kfp_run is None:
             return None
 
-        # 파라미터 validation
+        # 1. image_tags, 템플릿 components 1:1 매칭
+        component_names = {c.name for c in kfp_template.components}
+        image_tag_component_names = {img.component_name for img in kfp_run.image_tags}
+
+        if image_tag_component_names != component_names:
+            raise InvalidKFPRunRequestException
+
+        # 2. run 파라미터 이름이 템플릿에 존재 필수
+        param_by_name = {p.name: p for p in kfp_template.params}
+        run_param_names = {p.name for p in kfp_run.pipeline_params}
+
+        if not run_param_names.issubset(param_by_name.keys()):
+            raise InvalidKFPRunRequestException
+
+        # 3. 기본값 없는 파라미터에 값 지정 필수
+        required_param_names = {name for name, p in param_by_name.items() if p.default_value is None}
+        if not required_param_names.issubset(run_param_names):
+            raise InvalidKFPRunRequestException
+
+        # 4. 파라미터 value의 타입이 템플릿 data_type과 맞는지
+        for p in kfp_run.pipeline_params:
+            if type(p.value).__name__ != param_by_name[p.name].data_type:
+                raise InvalidKFPRunRequestException
 
 
     def _get_experiment_name(self, namespace: str) -> str:
@@ -79,6 +100,12 @@ class KFPRunService():
 
         kfp_template = kfp_template_service.get_kfp_version(template_id=run_info.template_id)
         self.repo.create(mapper.to_run_model(run_info=run_info, kfp_run=kfp_run, kfp_template=kfp_template))
+
+
+    def has_kfp_run(self, run_id: int) -> bool:
+        """해당 pipeline run에 KFP 스테이지가 존재하는지"""
+
+        return self.repo.exists_by_pipeline_run_id(pipeline_run_id=run_id)
 
 
     def get_kfp_run(self, run_id: int) -> MlopsKfpStageRunRead | None:
