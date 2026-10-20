@@ -3,9 +3,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from fastapi import HTTPException
-from kubernetes.client.exceptions import ApiException
 from app.notebook.catalog import images, parse_images
-from app.notebook.cluster import manifest
+from app.notebook.client import manifest
+from app.notebook.client_exception import NotebookApiException
 from app.notebook.schema import Git
 from app.notebook.gitlab import provision, cleanup
 from app.gitlab.client import GitLabClient, GitLabError
@@ -33,16 +33,31 @@ class IntegrationTests(unittest.TestCase):
             parse_images("spawnerFormDefaults: {image: {options: bad}}")
 
     def test_configmap_ambiguity(self):
-        cluster = Mock()
+        client = Mock()
         cm = SimpleNamespace(data={"spawner_ui_config.yaml": CONFIG})
-        cluster.core.list_namespaced_config_map.return_value.items = [cm, cm]
+        client.list_config_maps.return_value = [cm, cm]
         with self.assertRaises(HTTPException):
-            images(cluster)
+            images(client)
 
     def test_configmap_loaded(self):
-        cluster = Mock()
-        cluster.core.list_namespaced_config_map.return_value.items = [SimpleNamespace(data={"spawner_ui_config.yaml": CONFIG})]
-        self.assertEqual(images(cluster)[0]["value"], "jupyter:v1")
+        client = Mock()
+        client.list_config_maps.return_value = [SimpleNamespace(data={"spawner_ui_config.yaml": CONFIG})]
+        self.assertEqual(images(client)[0]["value"], "jupyter:v1")
+        client.list_config_maps.assert_called_once_with(config.NOTEBOOK_CONFIGMAP_NAMESPACE, config.NOTEBOOK_CONFIGMAP_SELECTOR)
+
+    def test_named_configmap_is_read_directly(self):
+        client = Mock()
+        client.read_config_map.return_value = SimpleNamespace(data={"spawner_ui_config.yaml": CONFIG})
+        with patch.object(config, "NOTEBOOK_CONFIGMAP_NAME", "spawner"):
+            self.assertEqual(images(client)[0]["value"], "jupyter:v1")
+        client.read_config_map.assert_called_once_with(config.NOTEBOOK_CONFIGMAP_NAMESPACE, "spawner")
+
+    def test_configmap_failure_is_503(self):
+        client = Mock()
+        client.list_config_maps.side_effect = NotebookApiException()
+        with self.assertRaises(HTTPException) as caught:
+            images(client)
+        self.assertEqual(caught.exception.detail, "NOTEBOOK_IMAGE_CATALOG_UNAVAILABLE")
 
     def test_managed_git_contract(self):
         self.assertTrue(Git(projectName="training", createIfMissing=True).createIfMissing)
@@ -75,26 +90,26 @@ class IntegrationTests(unittest.TestCase):
     def test_provision_secret_not_token_in_spec(self):
         row = test_notebook.row("RUNNING")
         row.spec["git"].update(projectName="repo", projectPath="team/repo", createIfMissing=True, credentialSecret="nb-git")
-        cluster, api = Mock(), Mock()
-        cluster.core.read_namespaced_secret.side_effect = ApiException(status=404)
+        client, api = Mock(), Mock()
+        client.read_secret.return_value = None
         api.ensure_group.return_value = {"id": 2}
         api.ensure_project.return_value = {"id": 7}
         api.project_token.return_value = {"id": 9, "token": "test-project-token", "expires_at": "2099-01-01"}
         with patch.object(config, "GITLAB_NOTEBOOK_TOKEN_ACCESS_LEVEL", 30), patch.object(config, "GITLAB_NOTEBOOK_TOKEN_TTL_DAYS", 7):
-            provision(row, cluster, api)
-        body = cluster.core.create_namespaced_secret.call_args.args[1]
+            provision(row, client, api)
+        body = client.create_secret.call_args.args[1]
         self.assertEqual(body["stringData"]["token"], "test-project-token")
         self.assertNotIn("test-project-token", str(row.spec))
 
     def test_cleanup_revokes_token_not_repository(self):
         row = test_notebook.row("DELETED")
         row.spec["git"].update(projectName="repo", credentialSecret="nb-git")
-        cluster, api = Mock(), Mock()
-        cluster.core.read_namespaced_secret.return_value = SimpleNamespace(metadata=SimpleNamespace(
+        client, api = Mock(), Mock()
+        client.read_secret.return_value = SimpleNamespace(metadata=SimpleNamespace(
             labels={"wlm-notebook": row.id, "gitlab-project": "7"}, annotations={"gitlab-token-id": "9"}))
-        cleanup(row, cluster, api)
+        cleanup(row, client, api)
         api.revoke.assert_called_once_with(7, 9)
-        cluster.core.delete_namespaced_secret.assert_called_once_with("nb-git", "test")
+        client.delete_secret.assert_called_once_with("test", "nb-git")
 
 
 if __name__ == "__main__":

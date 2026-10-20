@@ -1,7 +1,7 @@
 import yaml
 from fastapi import HTTPException
 from app.core.config import config
-from app.notebook.cluster import Cluster
+from app.notebook.client import NotebookClient
 
 
 def parse_images(raw):
@@ -23,18 +23,17 @@ def parse_images(raw):
         raise HTTPException(503, "NOTEBOOK_IMAGE_CONFIG_INVALID") from None
 
 
-def images(cluster=None):
+def images(client=None):
     if config.NOTEBOOK_IMAGE_SOURCE == "STATIC":
         return [{"value": i, "label": i, "ide": "jupyter", "default": n == 0} for n, i in enumerate(config.NOTEBOOK_IMAGES)]
     if config.NOTEBOOK_IMAGE_SOURCE != "CONFIGMAP":
         raise HTTPException(503, "NOTEBOOK_IMAGE_SOURCE_INVALID")
     try:
-        core = (cluster or Cluster()).core
+        client = client or NotebookClient()
         if config.NOTEBOOK_CONFIGMAP_NAME:
-            candidates = [core.read_namespaced_config_map(config.NOTEBOOK_CONFIGMAP_NAME, config.NOTEBOOK_CONFIGMAP_NAMESPACE)]
+            candidates = [client.read_config_map(config.NOTEBOOK_CONFIGMAP_NAMESPACE, config.NOTEBOOK_CONFIGMAP_NAME)]
         else:
-            candidates = core.list_namespaced_config_map(config.NOTEBOOK_CONFIGMAP_NAMESPACE,
-                label_selector=config.NOTEBOOK_CONFIGMAP_SELECTOR).items
+            candidates = client.list_config_maps(config.NOTEBOOK_CONFIGMAP_NAMESPACE, config.NOTEBOOK_CONFIGMAP_SELECTOR)
         candidates = [c for c in candidates if "spawner_ui_config.yaml" in (c.data or {})]
         if len(candidates) != 1:
             raise HTTPException(503, "NOTEBOOK_IMAGE_CONFIG_AMBIGUOUS_OR_MISSING")

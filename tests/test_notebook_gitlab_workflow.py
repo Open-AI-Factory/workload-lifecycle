@@ -5,12 +5,12 @@ from unittest.mock import Mock, patch
 
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from kubernetes.client.exceptions import ApiException
 from pydantic import SecretStr
 import requests
 
 from app.core.config import config
 from app.gitlab.client import GitLabClient, GitLabError
+from app.notebook.client_exception import NotebookApiException
 from app.notebook.gitlab import provision, cleanup
 from app.notebook.schema import Create
 from app.notebook.service import prepare
@@ -149,55 +149,73 @@ class GitLabWorkflowTests(unittest.TestCase):
         self.assertEqual(api.ensure_project("default/repo", True, namespace_id=2)["id"], 7)
         self.assertEqual(api.request.call_args_list[1].args[2]["namespace_id"], 2)
 
+    # read_secret: None = 404(없음), NotebookApiException = 그 외 조회 실패
     def test_existing_secret_prevents_duplicate_token_creation(self):
-        row, cluster, api = self.row(), Mock(), self.provision_api()
-        cluster.core.read_namespaced_secret.return_value = self.secret(row)
-        provision(row, cluster, api)
+        row, client, api = self.row(), Mock(), self.provision_api()
+        client.read_secret.return_value = self.secret(row)
+        provision(row, client, api)
         api.project_token.assert_not_called()
         api.revoke_named_tokens.assert_not_called()
 
     def test_expired_secret_fails_without_automatic_rotation(self):
-        row, cluster, api = self.row(), Mock(), self.provision_api()
-        cluster.core.read_namespaced_secret.return_value = self.secret(row, expiry="2000-01-01")
+        row, client, api = self.row(), Mock(), self.provision_api()
+        client.read_secret.return_value = self.secret(row, expiry="2000-01-01")
         with self.assertRaises(ValueError):
-            provision(row, cluster, api)
+            provision(row, client, api)
+        api.project_token.assert_not_called()
+
+    def test_secret_read_failure_stops_before_token_creation(self):
+        row, client, api = self.row(), Mock(), self.provision_api()
+        client.read_secret.side_effect = NotebookApiException()
+        with self.assertRaises(NotebookApiException):
+            provision(row, client, api)
+        api.revoke_named_tokens.assert_not_called()
         api.project_token.assert_not_called()
 
     def test_secret_save_failure_revokes_new_token(self):
-        row, cluster, api = self.row(), Mock(), self.provision_api()
-        cluster.core.read_namespaced_secret.side_effect = ApiException(status=404)
-        cluster.core.create_namespaced_secret.side_effect = ApiException(status=500)
-        with self.assertRaises(ApiException):
-            provision(row, cluster, api)
+        row, client, api = self.row(), Mock(), self.provision_api()
+        client.read_secret.return_value = None
+        client.create_secret.side_effect = NotebookApiException()
+        with self.assertRaises(NotebookApiException):
+            provision(row, client, api)
         api.revoke.assert_called_once_with(7, 9)
         api.revoke_named_tokens.assert_called_once_with(7, row.id)
 
     def test_lost_secret_response_keeps_successfully_saved_token(self):
-        row, cluster, api = self.row(), Mock(), self.provision_api()
-        cluster.core.read_namespaced_secret.side_effect = [ApiException(status=404), self.secret(row)]
-        cluster.core.create_namespaced_secret.side_effect = ApiException(status=500)
-        provision(row, cluster, api)
+        row, client, api = self.row(), Mock(), self.provision_api()
+        client.read_secret.side_effect = [None, self.secret(row)]
+        client.create_secret.side_effect = NotebookApiException()
+        provision(row, client, api)
         api.revoke.assert_not_called()
         self.assertEqual(row.spec["git"]["projectId"], 7)
 
+    def test_saved_but_invalid_secret_revokes_new_token(self):
+        row, client, api = self.row(), Mock(), self.provision_api()
+        client.read_secret.side_effect = [None, self.secret(row, expiry="2000-01-01")]
+        client.create_secret.side_effect = NotebookApiException()
+        with self.assertRaises(ValueError):
+            provision(row, client, api)
+        api.revoke.assert_called_once_with(7, 9)
+
     def test_unknown_secret_persistence_outcome_is_recoverable_without_revocation(self):
-        row, cluster, api = self.row(), Mock(), self.provision_api()
-        cluster.core.read_namespaced_secret.side_effect = [ApiException(status=404), ApiException(status=503)]
-        cluster.core.create_namespaced_secret.side_effect = ApiException(status=500)
-        with self.assertRaises(ApiException):
-            provision(row, cluster, api)
+        row, client, api = self.row(), Mock(), self.provision_api()
+        client.read_secret.side_effect = [None, NotebookApiException()]
+        client.create_secret.side_effect = NotebookApiException()
+        with self.assertRaises(NotebookApiException):
+            provision(row, client, api)
         api.revoke.assert_not_called()
         # On the next attempt, an absent Secret causes named-orphan revocation.
-        cluster.core.read_namespaced_secret.side_effect = ApiException(status=404)
-        cluster.core.create_namespaced_secret.side_effect = None
-        provision(row, cluster, api)
+        client.read_secret.side_effect = None
+        client.read_secret.return_value = None
+        client.create_secret.side_effect = None
+        provision(row, client, api)
         self.assertEqual(api.revoke_named_tokens.call_count, 2)
 
     def test_secret_conflict_reuses_valid_secret_and_revokes_unused_token(self):
-        row, cluster, api = self.row(), Mock(), self.provision_api()
-        cluster.core.read_namespaced_secret.side_effect = [ApiException(status=404), self.secret(row, token_id="8")]
-        cluster.core.create_namespaced_secret.side_effect = ApiException(status=409)
-        provision(row, cluster, api)
+        row, client, api = self.row(), Mock(), self.provision_api()
+        client.read_secret.side_effect = [None, self.secret(row, token_id="8")]
+        client.create_secret.side_effect = NotebookApiException()
+        provision(row, client, api)
         api.revoke.assert_called_once_with(7, 9)
 
     def test_configured_namespace_id_mismatch_stops_before_project_creation(self):
@@ -208,36 +226,45 @@ class GitLabWorkflowTests(unittest.TestCase):
             api.ensure_project.assert_not_called()
 
     def test_reconciler_provisions_git_before_notebook_creation(self):
-        row, cluster, api = self.row(), Mock(), self.provision_api()
+        row, client, api = self.row(), Mock(), self.provision_api()
         row.operation = "CREATING"
-        cluster.get.return_value = None
-        cluster.core.read_namespaced_secret.side_effect = ApiException(status=404)
+        client.get_notebook.return_value = None
+        client.read_secret.return_value = None
         events = []
         api.ensure_group.side_effect = lambda *a: events.append("group") or {"id": 2}
         api.ensure_project.side_effect = lambda *a, **kw: events.append("project") or {"id": 7}
         api.project_token.side_effect = lambda *a, **kw: events.append("token") or {"id": 9, "token": "fake", "expires_at": "2099-01-01"}
-        cluster.core.create_namespaced_secret.side_effect = lambda *a: events.append("secret")
-        cluster.create.side_effect = lambda *a: events.append("notebook")
+        client.create_secret.side_effect = lambda *a: events.append("secret")
+        client.create_notebook.side_effect = lambda *a: events.append("notebook")
         with patch("app.notebook.gitlab.GitLabClient", return_value=api):
-            reconcile(row, cluster)
+            reconcile(row, client)
         self.assertEqual(events, ["group", "project", "token", "secret", "notebook"])
-        self.assertEqual(cluster.create.call_args.args[2]["git"]["projectId"], 7)
+        self.assertEqual(client.create_notebook.call_args.args[2]["git"]["projectId"], 7)
         self.assertNotIn("fake", str(row.spec))
 
     def test_revoke_failure_keeps_secret_for_retry(self):
-        row, cluster, api = self.row(), Mock(), self.provision_api()
-        cluster.core.read_namespaced_secret.return_value = self.secret(row)
+        row, client, api = self.row(), Mock(), self.provision_api()
+        client.read_secret.return_value = self.secret(row)
         api.revoke.side_effect = GitLabError("GITLAB_TOKEN_REVOKE_FAILED")
         with self.assertRaises(GitLabError):
-            cleanup(row, cluster, api)
-        cluster.core.delete_namespaced_secret.assert_not_called()
+            cleanup(row, client, api)
+        client.delete_secret.assert_not_called()
 
     def test_delete_without_secret_recovers_named_orphan_token(self):
-        row, cluster, api = self.row(), Mock(), self.provision_api()
-        cluster.core.read_namespaced_secret.side_effect = ApiException(status=404)
-        cleanup(row, cluster, api)
+        row, client, api = self.row(), Mock(), self.provision_api()
+        client.read_secret.return_value = None
+        cleanup(row, client, api)
         api.ensure_project.assert_called_once_with("default/training", False)
         api.revoke_named_tokens.assert_called_once_with(7, row.id)
+
+    def test_cleanup_secret_read_failure_does_not_revoke(self):
+        row, client, api = self.row(), Mock(), self.provision_api()
+        client.read_secret.side_effect = NotebookApiException()
+        with self.assertRaises(NotebookApiException):
+            cleanup(row, client, api)
+        api.revoke.assert_not_called()
+        api.revoke_named_tokens.assert_not_called()
+        client.delete_secret.assert_not_called()
 
     def test_lost_token_post_response_revokes_only_notebook_named_tokens(self):
         api = self.api([GitLabError("GITLAB_CONNECTION_FAILED"), [
@@ -266,16 +293,16 @@ class GitLabWorkflowTests(unittest.TestCase):
         self.assertEqual(str(GitLabError("fake-sensitive-response")), "GITLAB_REQUEST_FAILED")
 
     def test_reconciler_persists_only_allowlisted_error_and_logs_no_upstream_text(self):
-        row, cluster, db = self.row(), Mock(), Mock()
+        row, client, db = self.row(), Mock(), Mock()
         row.operation = "CREATING"
         row.operation_started_at = datetime.now(timezone.utc)
         db.scalar.return_value = True
         db.scalars.return_value.all.return_value = [row]
-        cluster.get.side_effect = GitLabError("fake-sensitive-response")
+        client.get_notebook.side_effect = GitLabError("fake-sensitive-response")
         with patch("app.notebook.service.session_factory") as factory:
             factory.return_value.__enter__.return_value = db
             with self.assertLogs("app.notebook.service", level="WARNING") as logs:
-                sync_once(cluster)
+                sync_once(client)
         self.assertEqual(row.error, "GITLAB_REQUEST_FAILED")
         self.assertEqual(row.operation, "FAILED")
         self.assertNotIn("fake-sensitive-response", str(logs.output))

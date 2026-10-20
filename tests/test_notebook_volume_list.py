@@ -2,28 +2,29 @@ import test_notebook
 import unittest
 from unittest.mock import Mock
 from types import SimpleNamespace as S
+from fastapi import HTTPException
+from app.notebook.client_exception import NotebookApiException
 from app.notebook.workspace import WorkspaceContext
 from app.notebook.volumes import list_volumes
 
 
 class VolumeListTests(unittest.TestCase):
     def setUp(self):
-        self.db,self.cluster=Mock(),Mock()
+        self.db,self.client=Mock(),Mock()
         self.ws=WorkspaceContext("default","ns")
         self.db.scalars.return_value.all.return_value=[]
-        self.cluster.core.list_namespaced_pod.return_value.items=[]
+        self.client.mounted_pvc_names.return_value=set()
         self.pvc=S(metadata=S(name="code",labels={"wlm-notebook":"nb-old"},deletion_timestamp=None),
                    status=S(phase="Bound",capacity={"storage":"10Gi"}),
                    spec=S(resources=S(requests={"storage":"10Gi"}),storage_class_name="rook-ceph-block",access_modes=["ReadWriteOnce"]))
-        self.cluster.core.list_namespaced_persistent_volume_claim.return_value.items=[self.pvc]
+        self.client.list_managed_pvcs.return_value=[self.pvc]
 
     def listing(self):
-        return list_volumes(self.db,self.ws,self.cluster)
+        return list_volumes(self.db,self.ws,self.client)
 
     def test_lists_only_wlm_managed_pvcs(self):
         self.listing()
-        kwargs=self.cluster.core.list_namespaced_persistent_volume_claim.call_args.kwargs
-        self.assertEqual(kwargs["label_selector"],"wlm-notebook")
+        self.client.list_managed_pvcs.assert_called_once_with("ns")
 
     def test_retained_pvc_is_reusable(self):
         self.assertTrue(self.listing()[0]["reusable"])
@@ -43,9 +44,15 @@ class VolumeListTests(unittest.TestCase):
         self.assertEqual(self.listing(),[])
 
     def test_unmanaged_mount_blocks_reuse(self):
-        self.cluster.core.list_namespaced_pod.return_value.items=[S(spec=S(volumes=[S(persistent_volume_claim=S(claim_name="code"))]))]
+        self.client.mounted_pvc_names.return_value={"code"}
         self.assertEqual(self.listing()[0]["reasonCode"],"PVC_IN_USE")
 
     def test_terminating_blocks_reuse(self):
         self.pvc.metadata.deletion_timestamp="now"
         self.assertEqual(self.listing()[0]["state"],"Terminating")
+
+    def test_cluster_failure_is_503(self):
+        self.client.list_managed_pvcs.side_effect=NotebookApiException()
+        with self.assertRaises(HTTPException) as caught:
+            self.listing()
+        self.assertEqual(caught.exception.detail,"PVC_LIST_UNAVAILABLE")

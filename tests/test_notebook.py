@@ -12,7 +12,7 @@ os.environ.update(ENV="prod", DB_HOST="localhost", DB_USER_NAME="test", DB_PASSW
 
 from pydantic import ValidationError
 from app.notebook.schema import Create, Resources, Git
-from app.notebook.cluster import manifest
+from app.notebook.client import manifest
 from app.notebook.service import reconcile
 
 
@@ -55,31 +55,52 @@ class NotebookTests(unittest.TestCase):
 
     def test_stop_never_deletes_pvc(self):
         r = row("STOPPED")
-        cluster = Mock()
-        cluster.get.return_value = {}
-        cluster.pods.return_value = []
-        reconcile(r, cluster)
+        client = Mock()
+        client.get_notebook.return_value = {}
+        client.list_notebook_pods.return_value = []
+        reconcile(r, client)
         self.assertEqual(r.state, "STOPPED")
-        cluster.delete_pvc.assert_not_called()
+        client.delete_pvc.assert_not_called()
 
     def test_delete_waits_for_pods(self):
         r = row("DELETED")
-        cluster = Mock()
-        cluster.get.return_value = {"metadata": {}}
-        cluster.pods.return_value = [object()]
-        reconcile(r, cluster)
-        cluster.stop.assert_called_once()
-        cluster.delete.assert_not_called()
-        cluster.delete_pvc.assert_not_called()
+        client = Mock()
+        client.get_notebook.return_value = {"metadata": {}}
+        client.list_notebook_pods.return_value = [object()]
+        reconcile(r, client)
+        client.stop_notebook.assert_called_once()
+        client.delete_notebook.assert_not_called()
+        client.delete_pvc.assert_not_called()
+
+    def test_force_delete_shortens_pod_grace_only(self):
+        r = row("DELETED")
+        r.operation = "FORCE_DELETING"
+        client = Mock()
+        client.get_notebook.return_value = {"metadata": {}}
+        client.list_notebook_pods.return_value = [SimpleNamespace(metadata=SimpleNamespace(name="nb-test-0"))]
+        reconcile(r, client)
+        client.delete_notebook.assert_called_once_with("test", "nb-test")
+        client.force_delete_pods.assert_called_once_with("test", ["nb-test-0"])
+        client.delete_pvc.assert_not_called()
+
+    def test_stopped_cr_is_restarted_when_pods_gone(self):
+        from app.notebook.client import STOP
+        r = row("RUNNING")
+        r.operation = "STARTING"
+        client = Mock()
+        client.get_notebook.return_value = {"metadata": {"annotations": {STOP: "now"}}}
+        client.list_notebook_pods.return_value = []
+        reconcile(r, client)
+        client.start_notebook.assert_called_once_with("test", "nb-test")
 
     def test_delete_only_selected_volume(self):
         r = row("DELETED")
-        cluster = Mock()
-        cluster.get.return_value = None
-        cluster.pods.return_value = []
-        cluster.delete_pvc.return_value = True
-        reconcile(r, cluster)
-        cluster.delete_pvc.assert_called_once_with("test", "data")
+        client = Mock()
+        client.get_notebook.return_value = None
+        client.list_notebook_pods.return_value = []
+        client.delete_pvc.return_value = True
+        reconcile(r, client)
+        client.delete_pvc.assert_called_once_with("test", "data")
         self.assertEqual(r.state, "DELETED")
 
     def test_worker_runs_sync_until_stopped(self):
@@ -87,26 +108,26 @@ class NotebookTests(unittest.TestCase):
         from app.notebook.service import worker
         stop = Mock()
         stop.is_set.side_effect = [False, False, True]
-        with patch("app.notebook.service.Cluster") as cluster_cls, patch("app.notebook.service.sync_once") as sync:
+        with patch("app.notebook.service.NotebookClient") as client_cls, patch("app.notebook.service.sync_once") as sync:
             worker(stop)
-        cluster_cls.assert_called_once()
+        client_cls.assert_called_once()
         self.assertEqual(sync.call_count, 2)
         self.assertEqual(stop.wait.call_count, 2)
 
-    def test_worker_recreates_cluster_after_failure(self):
+    def test_worker_recreates_client_after_failure(self):
         from unittest.mock import patch
         from app.notebook.service import worker
         stop = Mock()
         stop.is_set.side_effect = [False, False, True]
-        with patch("app.notebook.service.Cluster") as cluster_cls, patch("app.notebook.service.sync_once", side_effect=[RuntimeError("down"), None]):
+        with patch("app.notebook.service.NotebookClient") as client_cls, patch("app.notebook.service.sync_once", side_effect=[RuntimeError("down"), None]):
             with self.assertLogs("app.notebook.service", level="WARNING"):
                 worker(stop)
-        self.assertEqual(cluster_cls.call_count, 2)
+        self.assertEqual(client_cls.call_count, 2)
 
     def test_start_worker_stops_on_event(self):
         from unittest.mock import patch
         from app.notebook.service import start_worker
-        with patch("app.notebook.service.Cluster"), patch("app.notebook.service.sync_once"):
+        with patch("app.notebook.service.NotebookClient"), patch("app.notebook.service.sync_once"):
             stop, thread = start_worker()
             self.assertTrue(thread.daemon)
             stop.set()
@@ -116,10 +137,10 @@ class NotebookTests(unittest.TestCase):
     def test_restart_uses_same_spec(self):
         r = row("RUNNING")
         r.operation = "STARTING"
-        cluster = Mock()
-        cluster.get.return_value = None
-        reconcile(r, cluster)
-        self.assertEqual(cluster.create.call_args.args[2]["volumes"][0]["name"], "code")
+        client = Mock()
+        client.get_notebook.return_value = None
+        reconcile(r, client)
+        self.assertEqual(client.create_notebook.call_args.args[2]["volumes"][0]["name"], "code")
 
 
 if __name__ == "__main__":

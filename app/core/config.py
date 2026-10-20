@@ -20,7 +20,6 @@ class Config(BaseSettings):
     DB_DATABASE_NAME: str
 
     K8S_HOST: str | None = None
-    NOTEBOOK_KUBECONFIG: str | None = None
     K8S_TOKEN: str | None = None
 
     REDIS_HOST: str

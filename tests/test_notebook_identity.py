@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 from app.core.config import config
 from app.notebook.identity import git_author
-from app.notebook.cluster import manifest
+from app.notebook.client import manifest
 
 
 class IdentityTests(unittest.TestCase):

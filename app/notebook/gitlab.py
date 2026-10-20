@@ -1,4 +1,3 @@
-from kubernetes.client.exceptions import ApiException
 from app.core.config import config
 from app.gitlab.client import GitLabClient, GitLabError, token_policy
 
@@ -27,7 +26,7 @@ def validate_secret(secret, row, project_id):
         raise ValueError("GIT_CREDENTIAL_EXPIRED")
 
 
-def provision(row, cluster, gitlab=None):
+def provision(row, client, gitlab=None):
     git = row.spec.get("git") or {}
     if not git.get("projectName"):
         return
@@ -41,16 +40,15 @@ def provision(row, cluster, gitlab=None):
     project = api.ensure_project(git["projectPath"], git["createIfMissing"], namespace_id=group["id"],
                                  display_name=row.spec.get("displayName"))
     secret_name = git["credentialSecret"]
-    try:
-        secret = cluster.core.read_namespaced_secret(secret_name, row.namespace)
+    # read_secret: 없으면 None, 조회 자체가 실패하면 NotebookApiException
+    secret = client.read_secret(row.namespace, secret_name)
+    if secret is not None:
         validate_secret(secret, row, project["id"])
-    except ApiException as e:
-        if e.status != 404:
-            raise
+    else:
         api.revoke_named_tokens(project["id"], row.id)
         token = api.project_token(project["id"], row.id, access_level=level, ttl_days=days)
         try:
-            cluster.core.create_namespaced_secret(row.namespace, {
+            client.create_secret(row.namespace, {
                 "apiVersion": "v1", "kind": "Secret", "type": "Opaque",
                 "metadata": {"name": secret_name,
                     "labels": {"wlm-notebook": row.id, "gitlab-project": str(project["id"])},
@@ -59,17 +57,14 @@ def provision(row, cluster, gitlab=None):
         except Exception:
             # Secret POST may have succeeded with a lost response. Never revoke
             # credentials already persisted in an owned, valid Secret.
-            try:
-                saved = cluster.core.read_namespaced_secret(secret_name, row.namespace)
-                validate_secret(saved, row, project["id"])
-            except ApiException as saved_error:
-                if saved_error.status != 404:
-                    # Unknown persistence outcome: keep the token recoverable by
-                    # name until the Secret can be read, rather than revoke a
-                    # possibly stored credential. Retry/delete will reconcile it.
-                    raise
+            # 재조회가 실패하면(저장 여부를 알 수 없음) 토큰을 폐기하지 않고 그대로 올린다.
+            # 이름으로 복구 가능하므로 다음 재시도/삭제 시 revoke_named_tokens가 정리한다.
+            saved = client.read_secret(row.namespace, secret_name)
+            if saved is None:
                 api.revoke(project["id"], token["id"])
                 raise
+            try:
+                validate_secret(saved, row, project["id"])
             except Exception:
                 api.revoke(project["id"], token["id"])
                 raise
@@ -80,26 +75,24 @@ def provision(row, cluster, gitlab=None):
     row.spec = spec
 
 
-def cleanup(row, cluster, gitlab=None):
+def cleanup(row, client, gitlab=None):
     git = row.spec.get("git") or {}
     if not git.get("projectName"):
         return
-    try:
-        secret = cluster.core.read_namespaced_secret(git["credentialSecret"], row.namespace)
-    except ApiException as e:
-        if e.status == 404:
-            api = gitlab or GitLabClient()
-            project_id = git.get("projectId")
-            if not project_id:
-                try:
-                    project_id = api.ensure_project(git["projectPath"], False)["id"]
-                except GitLabError as error:
-                    if error.code == "GITLAB_PROJECT_NOT_FOUND":
-                        return
-                    raise
-            api.revoke_named_tokens(project_id, row.id)
-            return
-        raise
+    secret = client.read_secret(row.namespace, git["credentialSecret"])
+    if secret is None:
+        # Secret이 없으면 Notebook 이름으로 발급된 토큰을 찾아 폐기
+        api = gitlab or GitLabClient()
+        project_id = git.get("projectId")
+        if not project_id:
+            try:
+                project_id = api.ensure_project(git["projectPath"], False)["id"]
+            except GitLabError as error:
+                if error.code == "GITLAB_PROJECT_NOT_FOUND":
+                    return
+                raise
+        api.revoke_named_tokens(project_id, row.id)
+        return
     labels = secret.metadata.labels or {}
     if labels.get("wlm-notebook") != row.id:
         raise ValueError("GIT_CREDENTIAL_ACCESS_DENIED")
@@ -109,4 +102,4 @@ def cleanup(row, cluster, gitlab=None):
         api = gitlab or GitLabClient()
         api.revoke(int(project_id), int(token_id))
         api.revoke_named_tokens(int(project_id), row.id)
-    cluster.core.delete_namespaced_secret(git["credentialSecret"], row.namespace)
+    client.delete_secret(row.namespace, git["credentialSecret"])

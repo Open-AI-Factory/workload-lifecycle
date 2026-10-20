@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from app.core.config import config
 from app.core.db.session import session_factory
-from app.notebook.cluster import Cluster
+from app.notebook.client import STOP, NotebookClient
 from app.notebook.model import Notebook
 from app.notebook.workspace import workspace_resolver
 from app.notebook.schema import Git
@@ -140,38 +140,36 @@ def action(name, desired, policies=None, force=False):
         return read(row)
 
 
-def reconcile(row, cluster):
+def reconcile(row, client):
     spec = row.spec
     ns, name = row.namespace, row.id
-    cr = cluster.get(ns, name)
+    cr = client.get_notebook(ns, name)
     if row.desired_state == "DELETED":
         if cr:
-            cluster.stop(ns, name)
-        pods = cluster.pods(ns, name)
+            client.stop_notebook(ns, name)
+        pods = client.list_notebook_pods(ns, name)
         if row.operation == "FORCE_DELETING":
-            cluster.delete(ns, name)
+            client.delete_notebook(ns, name)
             # Force only shortens pod grace period. Storage finalizers remain intact.
-            from kubernetes import client
-            for pod in pods:
-                cluster.core.delete_namespaced_pod(pod.metadata.name, ns, body=client.V1DeleteOptions(grace_period_seconds=0))
+            client.force_delete_pods(ns, [pod.metadata.name for pod in pods])
         if pods:
             return
         if cr:
-            cluster.delete(ns, name)
+            client.delete_notebook(ns, name)
             return
         done = True
         for v in spec["volumes"]:
             if row.policies.get(v["name"], "RETAIN") == "DELETE":
-                done = cluster.delete_pvc(ns, v["name"]) and done
+                done = client.delete_pvc(ns, v["name"]) and done
         if done:
             from app.notebook.gitlab import cleanup
-            cleanup(row, cluster)
+            cleanup(row, client)
             row.state, row.operation = "DELETED", "NONE"
         return
     if row.desired_state == "STOPPED":
         if cr:
-            cluster.stop(ns, name)
-        if not cluster.pods(ns, name):
+            client.stop_notebook(ns, name)
+        if not client.list_notebook_pods(ns, name):
             row.state, row.operation = "STOPPED", "NONE"
         return
     if not cr:
@@ -179,16 +177,15 @@ def reconcile(row, cluster):
             row.state, row.operation, row.error = "FAILED", "FAILED", "NOTEBOOK_RESOURCE_MISSING"
             return
         from app.notebook.gitlab import provision
-        provision(row, cluster)
-        cluster.create(ns, name, row.spec, config.NOTEBOOK_GIT_IMAGE)
+        provision(row, client)
+        client.create_notebook(ns, name, row.spec, config.NOTEBOOK_GIT_IMAGE)
         return
-    from app.notebook.cluster import STOP
     if STOP in cr.get("metadata", {}).get("annotations", {}):
-        if cluster.pods(ns, name):
+        if client.list_notebook_pods(ns, name):
             row.state = "PENDING"
             return
-        cluster.stop(ns, name, False)
-    pods = cluster.pods(ns, name)
+        client.start_notebook(ns, name)
+    pods = client.list_notebook_pods(ns, name)
     row.conditions = [{"type": c.type, "status": str(c.status).upper(),
                        "reason": c.reason, "message": c.message,
                        "lastTransitionTime": c.last_transition_time.isoformat() if c.last_transition_time else None}
@@ -197,10 +194,10 @@ def reconcile(row, cluster):
     row.state = "RUNNING" if ready else "PENDING"
     if ready:
         row.operation, row.error = "NONE", None
-    row.spec = {**row.spec, "accessRoutingReady": cluster.route_ready(ns, name) if ready else False}
+    row.spec = {**row.spec, "accessRoutingReady": client.is_route_ready(ns, name) if ready else False}
 
 
-def sync_once(cluster):
+def sync_once(client):
     with session_factory() as db:
         # Transaction lock allows multiple web workers without duplicate reconcilers.
         from sqlalchemy import text
@@ -209,7 +206,7 @@ def sync_once(cluster):
         rows = db.scalars(select(Notebook).where(Notebook.state != "DELETED", Notebook.operation.not_in(["FAILED", "DELETE_FAILED"])).with_for_update(skip_locked=True)).all()
         for row in rows:
             try:
-                reconcile(row, cluster)
+                reconcile(row, client)
                 if row.operation != "NONE" and (datetime.now(timezone.utc) - row.operation_started_at).total_seconds() > config.NOTEBOOK_OPERATION_TIMEOUT:
                     row.operation = "DELETE_FAILED" if row.desired_state == "DELETED" else "FAILED"
                     row.error = "OPERATION_TIMEOUT"
@@ -226,15 +223,17 @@ def sync_once(cluster):
 
 
 def worker(stop: threading.Event):
-    cluster = None
+    # kubernetes python client는 동기(blocking) API라 별도 스레드에서 주기적으로 실행한다.
+    client = None
     while not stop.is_set():
         try:
-            if cluster is None:
-                cluster = Cluster()
-            sync_once(cluster)
+            if client is None:
+                client = NotebookClient()
+            sync_once(client)
         except Exception:
             logger.warning("Notebook reconciliation unavailable")
-            cluster = None
+            client = None
+        # sleep 대신 wait: 종료 요청(stop.set()) 시 즉시 깨어나 루프를 빠져나간다.
         stop.wait(max(1, config.NOTEBOOK_SYNC_SECONDS))
 
 

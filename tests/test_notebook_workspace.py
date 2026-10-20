@@ -93,12 +93,12 @@ class WorkspaceTests(unittest.TestCase):
     def test_reconciler_uses_saved_namespace(self):
         row = test_notebook.row("STOPPED")
         row.namespace = "old-ns"
-        cluster = Mock()
-        cluster.get.return_value = {"metadata": {}}
-        cluster.pods.return_value = []
+        client = Mock()
+        client.get_notebook.return_value = {"metadata": {}}
+        client.list_notebook_pods.return_value = []
         from app.notebook.service import reconcile
-        reconcile(row, cluster)
-        cluster.stop.assert_called_once_with("old-ns", row.id)
+        reconcile(row, client)
+        client.stop_notebook.assert_called_once_with("old-ns", row.id)
 
 
 if __name__ == "__main__":

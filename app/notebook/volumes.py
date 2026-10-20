@@ -1,12 +1,11 @@
 from fastapi import HTTPException
-from kubernetes.client.exceptions import ApiException
 from sqlalchemy import select
 from app.notebook.model import Notebook
-from app.notebook.cluster import Cluster
+from app.notebook.client import NotebookClient
 from app.core.config import config
 
 
-def list_volumes(db, workspace, cluster=None):
+def list_volumes(db, workspace, client=None):
     # ───────── 1단계: DB ─────────
     # 이 namespace의 Notebook 기록 전부 (삭제된 것 포함)
     rows = db.scalars(select(Notebook).where(Notebook.namespace == workspace.namespace)).all()
@@ -38,19 +37,11 @@ def list_volumes(db, workspace, cluster=None):
 
     # ───────── 2단계: Kubernetes ─────────
     try:
-        core = (cluster or Cluster()).core   # 테스트에서는 가짜 cluster를 넘기고, 운영에서는 진짜를 씀
+        client = client or NotebookClient()   # 테스트에서는 가짜 client를 넘기고, 운영에서는 진짜를 씀
         # kubectl get pvc -n <ns> -l wlm-notebook  (WLM이 만든 PVC만)
-        pvcs = core.list_namespaced_persistent_volume_claim(
-            workspace.namespace, label_selector="wlm-notebook", _request_timeout=10).items
-        # kubectl get pod -n <ns>
-        pods = core.list_namespaced_pod(workspace.namespace, _request_timeout=10).items
-
-        # 지금 Pod가 실제로 마운트하고 있는 PVC 이름들
-        mounted = set()
-        for pod in pods:
-            for v in (pod.spec.volumes or []):          # 볼륨이 없는 Pod도 있으니 None 방어
-                if v.persistent_volume_claim:            # PVC 타입 볼륨만 (configMap, emptyDir 등은 제외)
-                    mounted.add(v.persistent_volume_claim.claim_name)
+        pvcs = client.list_managed_pvcs(workspace.namespace)
+        # 지금 namespace의 Pod가 실제로 마운트하고 있는 PVC 이름들
+        mounted = client.mounted_pvc_names(workspace.namespace)
     except Exception:
         raise HTTPException(503, "PVC_LIST_UNAVAILABLE") from None
 
@@ -110,26 +101,21 @@ def list_volumes(db, workspace, cluster=None):
     return sorted(result, key=lambda v: v["name"])   # PVC 이름순 정렬
 
 
-def validate_volumes(db, namespace, spec, cluster=None):
+def validate_volumes(db, namespace, spec, client=None):
     """Read-only preflight, shared by preview and locked creation."""
     names = {v["name"] for v in spec["volumes"]}
     rows = db.scalars(select(Notebook).where(Notebook.namespace == namespace, Notebook.state != "DELETED")).all()
     if any(names.intersection(v["name"] for v in row.spec["volumes"]) for row in rows):
         raise HTTPException(409, "PVC_ALREADY_ASSIGNED")
     try:
-        core = (cluster or Cluster()).core
-        pods = core.list_namespaced_pod(namespace, _request_timeout=10).items
-        if any(v.persistent_volume_claim and v.persistent_volume_claim.claim_name in names
-               for pod in pods for v in pod.spec.volumes or []):
+        client = client or NotebookClient()
+        if names & client.mounted_pvc_names(namespace):
             raise HTTPException(409, "PVC_IN_USE")
         for volume in spec["volumes"]:
-            try:
-                pvc = core.read_namespaced_persistent_volume_claim(volume["name"], namespace, _request_timeout=10)
-            except ApiException as error:
-                if error.status != 404:
-                    raise
+            pvc = client.read_pvc(namespace, volume["name"])   # 없으면 None
+            if pvc is None:
                 if volume["source"] == "EXISTING":
-                    raise HTTPException(404, "PVC_NOT_FOUND") from None
+                    raise HTTPException(404, "PVC_NOT_FOUND")
                 continue
             if pvc.metadata.deletion_timestamp:
                 raise HTTPException(409, "PVC_TERMINATING")

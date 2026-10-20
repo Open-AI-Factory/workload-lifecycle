@@ -7,7 +7,7 @@ from app.notebook.model import Notebook
 from app.notebook.schema import Create, Preview, Delete, Launch, NotebookDetail, NotebookError, NotebookVolumeSummary
 from app.notebook.service import action, create, get_notebook, read, prepare
 from app.notebook.catalog import images
-from app.notebook.cluster import manifest
+from app.notebook.client import manifest
 from app.notebook.workspace import workspace_resolver
 
 NotebookId = Annotated[str, Path(description="생성 응답의 notebookId. displayName이 아닙니다.", examples=["nb-855e4c84c97744718497"])]
