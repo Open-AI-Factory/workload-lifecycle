@@ -8,7 +8,7 @@ from app.kserve.template.schema import KservePipelineInfo, MlopsServingStageCrea
 from app.kserve.template.exception import KserveTemplateValidationExcepion
 
 
-class KserveTemplateService():
+class KserveTemplateService:
     def __init__(self, repo: KserveTemplateRepository):
         self.repo = repo
 

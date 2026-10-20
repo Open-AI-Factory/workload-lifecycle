@@ -5,7 +5,7 @@ from app.core.enums import RunStatus
 from app.pipeline.run.model import PipelineRun
 
 
-class PipelineRunRepositroy():
+class PipelineRunRepositroy:
     def create(self, run: PipelineRun) -> PipelineRun:
         session.add(run)
         session.flush()

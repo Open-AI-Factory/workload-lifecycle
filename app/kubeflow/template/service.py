@@ -24,7 +24,7 @@ from app.kubeflow.template.exception import (
 )
 
 
-class KFPTemplateService():
+class KFPTemplateService:
     SOURCE_FILE_NAME = "dsl.py"
     COMPILE_FILE_NAME = "compile.yaml"
 

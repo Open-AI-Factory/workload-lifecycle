@@ -38,7 +38,7 @@ def _ms_to_iso(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat()
 
 
-class KFPRunService():
+class KFPRunService:
     def __init__(self, repo: KFPRunRepository):
         self.repo = repo
 

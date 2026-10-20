@@ -4,7 +4,7 @@ from app.core.db import session
 from app.kserve.run.model import MlopsServingStageRun
 
 
-class KserveRunRepository():
+class KserveRunRepository:
     def create(self, kserve_run_model: MlopsServingStageRun) -> MlopsServingStageRun:
         session.add(kserve_run_model)
         session.flush()

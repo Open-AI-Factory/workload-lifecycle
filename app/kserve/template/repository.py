@@ -4,7 +4,7 @@ from app.core.db import session
 from app.kserve.template.model import MlopsServingStage
 
 
-class KserveTemplateRepository():
+class KserveTemplateRepository:
     def create(self, serving_stage: MlopsServingStage) -> MlopsServingStage:
         session.add(serving_stage)
         session.flush()

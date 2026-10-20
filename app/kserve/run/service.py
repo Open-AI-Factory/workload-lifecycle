@@ -17,7 +17,7 @@ _MODEL_FAILED_TRANSITIONS = {"BlockedByFailedLoad", "InvalidSpec"}
 _MODEL_FAILED_STATES = {"LoadFailed", "FailedToLoad"}
 
 
-class KserveRunService():
+class KserveRunService:
     def __init__(self, repo: KserveRunRepository):
         self.repo = repo
 

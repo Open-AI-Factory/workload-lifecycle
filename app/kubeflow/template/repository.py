@@ -4,7 +4,7 @@ from app.core.db import session
 from app.kubeflow.template.model import MlopsKfpStage
 
 
-class KFPTemplateRepository():
+class KFPTemplateRepository:
     def create(self, kfp_stage: MlopsKfpStage) -> MlopsKfpStage:
         session.add(kfp_stage)
         session.flush()

@@ -13,7 +13,7 @@ from app.kubeflow.template import kfp_template_service
 from app.kserve.template import kserve_template_service
 
 
-class PipelineTemplateService():
+class PipelineTemplateService:
     def __init__(self, repo: PipelineTemplateRepository):
         self.repo = repo
 

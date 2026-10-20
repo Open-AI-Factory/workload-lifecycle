@@ -25,7 +25,7 @@ from app.kubeflow.run import kfp_run_service
 from app.kserve.run import kserve_run_service
 
 
-class PipelineRunService():
+class PipelineRunService:
     def __init__(self, repo: PipelineRunRepositroy):
         self.repo = repo
 
