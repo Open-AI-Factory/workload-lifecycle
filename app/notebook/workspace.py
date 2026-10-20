@@ -12,17 +12,13 @@ class WorkspaceContext:
 
 
 class WorkspaceResolver:
-    def authorize(self, workspace_id, user):
-        if not config.NOTEBOOK_WORKSPACE_ENABLED:
-            if workspace_id != config.NOTEBOOK_DEFAULT_WORKSPACE_ID:
-                raise HTTPException(400, "WORKSPACE_FEATURE_DISABLED")
-            return
-        if workspace_id != config.NOTEBOOK_DEFAULT_WORKSPACE_ID and workspace_id not in user.workspace_ids:
-            raise HTTPException(403, "WORKSPACE_ACCESS_DENIED")
+    def authorize(self, workspace_id):
+        if not config.NOTEBOOK_WORKSPACE_ENABLED and workspace_id != config.NOTEBOOK_DEFAULT_WORKSPACE_ID:
+            raise HTTPException(400, "WORKSPACE_FEATURE_DISABLED")
 
-    def resolve(self, workspace_id, user):
+    def resolve(self, workspace_id):
         workspace_id = workspace_id or config.NOTEBOOK_DEFAULT_WORKSPACE_ID
-        self.authorize(workspace_id, user)
+        self.authorize(workspace_id)
         namespace = config.NOTEBOOK_WORKSPACE_NAMESPACES.get(workspace_id)
         if namespace is None and workspace_id == config.NOTEBOOK_DEFAULT_WORKSPACE_ID:
             namespace = config.NOTEBOOK_NAMESPACE

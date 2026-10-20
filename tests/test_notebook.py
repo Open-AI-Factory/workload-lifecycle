@@ -25,7 +25,6 @@ def spec():
 
 def row(desired):
     s = spec()
-    s["ownerLabel"] = "owner"
     return SimpleNamespace(id="nb-test", namespace="test", spec=s, desired_state=desired,
                            state="RUNNING", operation="DELETING", policies={"data": "DELETE"})
 
@@ -80,7 +79,7 @@ class NotebookTests(unittest.TestCase):
         cluster.pods.return_value = []
         cluster.delete_pvc.return_value = True
         reconcile(r, cluster)
-        cluster.delete_pvc.assert_called_once_with("test", "data", "owner")
+        cluster.delete_pvc.assert_called_once_with("test", "data")
         self.assertEqual(r.state, "DELETED")
 
     def test_restart_uses_same_spec(self):

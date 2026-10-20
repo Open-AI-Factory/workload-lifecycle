@@ -40,7 +40,6 @@ class Config(BaseSettings):
 
     JWT_SECRET_KEY: str
     JWT_ALGORITHM: str
-    NOTEBOOK_USERINFO_URL: str = ""
     NOTEBOOK_NAMESPACE: str = ""
     NOTEBOOK_DEFAULT_WORKSPACE_ID: str = "default"
     NOTEBOOK_WORKSPACE_ENABLED: bool = False
@@ -55,6 +54,9 @@ class Config(BaseSettings):
     NOTEBOOK_PUBLIC_BASE_URL: str = ""
     NOTEBOOK_GIT_HOSTS: list[str] = []
     NOTEBOOK_GIT_IMAGE: str = ""
+    # 1차년도 단일 계정 기준 Git 커밋 작성자
+    NOTEBOOK_GIT_AUTHOR_NAME: str = "aifactory-wlm"
+    NOTEBOOK_GIT_AUTHOR_EMAIL: str = "wlm@users.wlm.invalid"
     NOTEBOOK_IMAGE_SOURCE: str = "CONFIGMAP"
     NOTEBOOK_CONFIGMAP_NAMESPACE: str = "kubeflow"
     NOTEBOOK_CONFIGMAP_NAME: str = ""
@@ -65,7 +67,6 @@ class Config(BaseSettings):
     GITLAB_NAMESPACE_PATH: str = "default"
     # Opt in after the Notebook token role/lifetime are approved and configured.
     NOTEBOOK_GITLAB_AUTO_LINK: bool = False
-    GITLAB_TENANT_GROUP_PATHS: dict[str, str] = {}
     GITLAB_NOTEBOOK_TOKEN_ACCESS_LEVEL: int = 0
     GITLAB_NOTEBOOK_TOKEN_TTL_DAYS: int = 0
     GITLAB_CA_FILE: str = ""

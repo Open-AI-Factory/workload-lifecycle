@@ -91,7 +91,7 @@ class IntegrationTests(unittest.TestCase):
         row.spec["git"].update(projectName="repo", credentialSecret="nb-git")
         cluster, api = Mock(), Mock()
         cluster.core.read_namespaced_secret.return_value = SimpleNamespace(metadata=SimpleNamespace(
-            labels={"wlm-notebook": row.id, "wlm-owner": "owner", "gitlab-project": "7"}, annotations={"gitlab-token-id": "9"}))
+            labels={"wlm-notebook": row.id, "gitlab-project": "7"}, annotations={"gitlab-token-id": "9"}))
         cleanup(row, cluster, api)
         api.revoke.assert_called_once_with(7, 9)
         cluster.core.delete_namespaced_secret.assert_called_once_with("nb-git", "test")

@@ -11,11 +11,10 @@ import requests
 
 from app.core.config import config
 from app.gitlab.client import GitLabClient, GitLabError
-from app.notebook.auth import Principal, principal
 from app.notebook.gitlab import provision, cleanup
 from app.notebook.schema import Create
 from app.notebook.service import prepare
-from app.notebook.service import owned, read
+from app.notebook.service import read
 from app.notebook.service import reconcile
 from app.notebook.service import sync_once
 from datetime import datetime, timezone
@@ -27,13 +26,12 @@ class GitLabWorkflowTests(unittest.TestCase):
         settings = {"NOTEBOOK_NAMESPACE": "test", "NOTEBOOK_WORKSPACE_ENABLED": False,
                     "NOTEBOOK_GITLAB_AUTO_LINK": True, "NOTEBOOK_GIT_IMAGE": "approved-git",
                     "GITLAB_URL": "https://git.example.com", "GITLAB_NAMESPACE_PATH": "default",
-                    "GITLAB_NAMESPACE_ID": 0, "GITLAB_TENANT_GROUP_PATHS": {},
+                    "GITLAB_NAMESPACE_ID": 0,
                     "GITLAB_NOTEBOOK_TOKEN_ACCESS_LEVEL": 30, "GITLAB_NOTEBOOK_TOKEN_TTL_DAYS": 7}
         for key, value in settings.items():
             p = patch.object(config, key, value)
             p.start()
             self.addCleanup(p.stop)
-        self.user = Principal("alice", {"notebook:create", "notebook:git-create"})
 
     def request(self, display="training"):
         body = test_notebook.spec()
@@ -41,8 +39,8 @@ class GitLabWorkflowTests(unittest.TestCase):
         body["displayName"] = display
         return Create(**body)
 
-    def prepared(self, user=None, display="training"):
-        return prepare(self.request(display), user or self.user, [{"value": "allowed-image", "ide": "jupyter"}])[1]
+    def prepared(self, display="training"):
+        return prepare(self.request(display), [{"value": "allowed-image", "ide": "jupyter"}])[1]
 
     def api(self, results):
         api = object.__new__(GitLabClient)
@@ -64,9 +62,9 @@ class GitLabWorkflowTests(unittest.TestCase):
         api.project_token.return_value = {"id": 9, "token": "fake-notebook-token", "expires_at": "2099-01-01"}
         return api
 
-    def secret(self, row, token_id="9", owner="owner", expiry="2099-01-01"):
+    def secret(self, row, token_id="9", expiry="2099-01-01"):
         return SimpleNamespace(metadata=SimpleNamespace(
-            labels={"wlm-notebook": row.id, "wlm-owner": owner, "gitlab-project": "7"},
+            labels={"wlm-notebook": row.id, "gitlab-project": "7"},
             annotations={"gitlab-token-id": token_id, "gitlab-token-expires-at": expiry}),
             data={"token": "encoded-fake-token", "askpass": "encoded-script"})
 
@@ -76,14 +74,14 @@ class GitLabWorkflowTests(unittest.TestCase):
         self.assertEqual(spec["git"]["groupPath"], "default")
         self.assertTrue(spec["git"]["pushEnabled"])
         self.assertNotIn("token", spec["git"])
+        self.assertNotIn("tenantId", spec["git"])
+        self.assertEqual(spec["gitAuthor"]["source"], "CONFIG")
 
     def test_project_name_only_path_and_notebook_specific_credentials(self):
         a, b = self.prepared(), self.prepared()
         self.assertEqual(a["git"]["projectPath"], b["git"]["projectPath"])
         self.assertNotEqual(a["git"]["credentialSecret"], b["git"]["credentialSecret"])
-        bob = Principal("bob", self.user.permissions)
         self.assertEqual(a["git"]["projectPath"], "default/training")
-        self.assertEqual(a["git"]["projectPath"], self.prepared(bob)["git"]["projectPath"])
         self.assertEqual(a["git"]["repositoryUrl"], "https://git.example.com/default/training.git")
 
     def test_unicode_names_are_deterministic_and_distinct(self):
@@ -95,20 +93,10 @@ class GitLabWorkflowTests(unittest.TestCase):
         with patch.object(config, "NOTEBOOK_GITLAB_AUTO_LINK", False):
             self.assertNotIn("git", self.prepared())
 
-    def test_auto_link_does_not_bypass_existing_create_permission(self):
-        with self.assertRaises(HTTPException) as caught:
-            self.prepared(Principal("alice", {"notebook:create"}))
-        self.assertEqual(caught.exception.status_code, 403)
-
-    def test_missing_tenant_mapping_never_falls_back_to_default(self):
-        with self.assertRaises(HTTPException) as caught:
-            self.prepared(Principal("alice", self.user.permissions, tenant_id="tenant-a"))
-        self.assertEqual(caught.exception.detail, "GITLAB_TENANT_MAPPING_NOT_CONFIGURED")
-
-    def test_mapped_tenant_uses_existing_group_without_auto_creation(self):
-        with patch.object(config, "GITLAB_TENANT_GROUP_PATHS", {"tenant-a": "tenants/a"}):
-            git = self.prepared(Principal("alice", self.user.permissions, tenant_id="tenant-a"))["git"]
-        self.assertEqual(git["groupPath"], "tenants/a")
+    def test_non_default_group_is_not_auto_created(self):
+        with patch.object(config, "GITLAB_NAMESPACE_PATH", "team/a"):
+            git = self.prepared()["git"]
+        self.assertEqual(git["groupPath"], "team/a")
         self.assertFalse(git["createGroupIfMissing"])
 
     def test_unset_policy_fails_before_provisioning_writes(self):
@@ -304,24 +292,20 @@ class GitLabWorkflowTests(unittest.TestCase):
     def test_bodyless_delete_keeps_volumes_via_existing_action(self):
         app = FastAPI()
         app.include_router(notebook_router)
-        app.dependency_overrides[principal] = lambda: self.user
         row = self.row()
-        row.workspace_id, row.owner, row.created_at = "default", "alice", datetime.now(timezone.utc)
+        row.workspace_id, row.created_at = "default", datetime.now(timezone.utc)
         row.conditions, row.error = [], None
         with patch("app.endpoint.notebook.action", return_value=read(row)) as action:
             response = TestClient(app).delete("/api/notebooks/nb-test")
         self.assertEqual(response.status_code, 202)
-        action.assert_called_once_with("nb-test", self.user, "DELETED", {})
+        action.assert_called_once_with("nb-test", "DELETED", {})
 
-    def test_same_owner_cannot_access_notebook_in_another_tenant(self):
-        row = self.row()
-        row.workspace_id, row.owner = "default", "alice"
-        row.spec["tenantId"] = "tenant-a"
-        db = Mock()
-        db.get.return_value = row
-        with self.assertRaises(HTTPException) as caught:
-            owned(db, row.id, Principal("alice", {"notebook:manage"}, tenant_id="tenant-b"))
-        self.assertEqual(caught.exception.detail, "NOTEBOOK_TENANT_ACCESS_DENIED")
+    def test_endpoints_do_not_require_authorization_header(self):
+        app = FastAPI()
+        app.include_router(notebook_router)
+        with patch("app.endpoint.notebook.images", return_value=[]):
+            response = TestClient(app).get("/api/notebook-images")
+        self.assertEqual(response.status_code, 200)
 
 
 if __name__ == "__main__":

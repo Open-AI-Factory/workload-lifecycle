@@ -126,7 +126,7 @@ class GitDetail(BaseModel):
 
 
 class NotebookAccess(BaseModel):
-    ready: bool = Field(description="실행·Service 엔드포인트·라우팅이 준비되고 요청자에게 접속 권한이 있는지 여부.")
+    ready: bool = Field(description="실행·Service 엔드포인트·라우팅이 준비되었는지 여부.")
     url: str | None = Field(default=None, description="로그인 세션이 있는 브라우저용 Notebook 직접 URL. 준비되지 않으면 null.")
     loginUrl: str | None = Field(default=None, description="화면 연결 버튼에서 열 URL. Kubeflow 로그인 후 Notebook으로 이동합니다.")
     authenticationRequired: bool = Field(default=True, description="Gateway 로그인과 Profile 접근권한이 필요합니다.")
@@ -141,7 +141,6 @@ class NotebookDetail(BaseModel):
     description: str | None = Field(default=None, description="Notebook 설명.")
     ide: Literal["jupyter", "vscode", "rstudio"] = Field(description="개발환경 종류: jupyter, vscode, rstudio.")
     image: str = Field(description="GET /api/notebook-images에서 조회한 해당 IDE 이미지 주소.", examples=["ghcr.io/kubeflow/kubeflow/notebook-servers/jupyter-scipy:v1.11.0"])
-    creator: str = Field(description="생성자의 인증 사용자 식별자.")
     createdAt: datetime = Field(description="등록 시각(UTC).")
     state: Literal["PENDING", "RUNNING", "STOPPED", "FAILED", "DELETED"] = Field(description="현재 관찰된 Notebook 상태.")
     desiredState: Literal["RUNNING", "STOPPED", "DELETED"] = Field(description="사용자가 요청한 목표 상태.")
@@ -155,7 +154,7 @@ class NotebookDetail(BaseModel):
     git: GitDetail = Field(description="Git 연결 상태. 인증 토큰과 Secret 내용은 반환하지 않습니다.")
     installLog: list[dict] = Field(description="설치 로그. 현재 구현은 빈 배열을 반환합니다.")
     access: NotebookAccess | None = Field(default=None, description="연결 준비 상태와 직접/로그인 URL. ready는 로그인 완료를 뜻하지 않습니다.")
-    gitAuthor: dict[str, str] | None = Field(default=None, description="Git 커밋 작성자 name/email/source. SUBJECT_FALLBACK은 실제 사용자 이메일 대신 대체값입니다.")
+    gitAuthor: dict[str, str] | None = Field(default=None, description="Git 커밋 작성자 name/email/source. 1차년도에는 서버 설정값(source=CONFIG)을 사용합니다.")
 
 
 class NotebookVolumeSummary(BaseModel):
@@ -167,7 +166,7 @@ class NotebookVolumeSummary(BaseModel):
     storageClass: str | None = Field(default=None, description="허용된 StorageClass 이름. 생략하면 클러스터 기본값을 사용합니다.", examples=["rook-ceph-block"])
     accessModes: list[str] = Field(description="PVC의 실제 접근 모드 목록.")
     state: str = Field(description="실제 PVC 상태: Pending/Bound/Lost/Terminating/Unknown.")
-    assignedNotebookIds: list[str] = Field(description="현재 사용자에게 보이는 PVC 할당 Notebook ID 목록.")
+    assignedNotebookIds: list[str] = Field(description="조회한 워크스페이스에서 이 PVC를 할당한 Notebook ID 목록.")
     inUse: bool = Field(description="namespace의 Pod가 해당 PVC를 사용 중인지 여부.")
     reusable: bool = Field(description="기존 PVC 선택 가능 여부. 조회는 예약이 아니며 생성 시 다시 검증합니다.")
     reasonCode: str | None = Field(default=None, description="오류·불가 사유 코드. 정상 상태에서는 null.")

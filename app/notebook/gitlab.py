@@ -13,7 +13,7 @@ esac
 
 def validate_secret(secret, row, project_id):
     labels = secret.metadata.labels or {}
-    if labels.get("wlm-owner") != row.spec["ownerLabel"] or labels.get("wlm-notebook") != row.id or labels.get("gitlab-project") != str(project_id):
+    if labels.get("wlm-notebook") != row.id or labels.get("gitlab-project") != str(project_id):
         raise ValueError("GIT_CREDENTIAL_ACCESS_DENIED")
     if not (secret.data or {}).get("token") or not (secret.data or {}).get("askpass"):
         raise ValueError("GIT_CREDENTIAL_INVALID")
@@ -36,7 +36,7 @@ def provision(row, cluster, gitlab=None):
     api = gitlab or GitLabClient()
     group_path = git.get("groupPath") or git["projectPath"].rsplit("/", 1)[0]
     group = api.ensure_group(group_path, git.get("createGroupIfMissing", False))
-    if not git.get("tenantId") and config.GITLAB_NAMESPACE_ID and config.GITLAB_NAMESPACE_ID != group["id"]:
+    if config.GITLAB_NAMESPACE_ID and config.GITLAB_NAMESPACE_ID != group["id"]:
         raise GitLabError("GITLAB_NAMESPACE_MISMATCH")
     project = api.ensure_project(git["projectPath"], git["createIfMissing"], namespace_id=group["id"],
                                  display_name=row.spec.get("displayName"))
@@ -53,7 +53,7 @@ def provision(row, cluster, gitlab=None):
             cluster.core.create_namespaced_secret(row.namespace, {
                 "apiVersion": "v1", "kind": "Secret", "type": "Opaque",
                 "metadata": {"name": secret_name,
-                    "labels": {"wlm-owner": row.spec["ownerLabel"], "wlm-notebook": row.id, "gitlab-project": str(project["id"])},
+                    "labels": {"wlm-notebook": row.id, "gitlab-project": str(project["id"])},
                     "annotations": {"gitlab-token-id": str(token["id"]), "gitlab-token-expires-at": token["expires_at"]}},
                 "stringData": {"askpass": ASKPASS, "token": token["token"]}})
         except Exception:
@@ -101,7 +101,7 @@ def cleanup(row, cluster, gitlab=None):
             return
         raise
     labels = secret.metadata.labels or {}
-    if labels.get("wlm-notebook") != row.id or labels.get("wlm-owner") != row.spec["ownerLabel"]:
+    if labels.get("wlm-notebook") != row.id:
         raise ValueError("GIT_CREDENTIAL_ACCESS_DENIED")
     token_id = (secret.metadata.annotations or {}).get("gitlab-token-id")
     project_id = labels.get("gitlab-project")

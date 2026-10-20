@@ -5,7 +5,6 @@ from app.core.db import Base
 class Notebook(Base):
     __tablename__ = "notebooks"
     id = Column(String(63), primary_key=True)
-    owner = Column(String(255), nullable=False, index=True)
     workspace_id = Column(String(128), nullable=False, index=True, default="default")
     namespace = Column(String(63), nullable=False)
     spec = Column(JSON, nullable=False)

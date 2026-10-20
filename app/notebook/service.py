@@ -19,37 +19,31 @@ from app.gitlab.client import GitLabError, token_policy
 logger = logging.getLogger(__name__)
 
 
-def read(row, user=None):
+def read(row):
     from app.notebook.access import access_info
     spec = row.spec
     return {"notebookId": row.id, "displayName": spec["displayName"],
             "workspaceId": row.workspace_id, "k8sNamespace": row.namespace,
             "description": spec.get("description"), "ide": spec["ide"], "image": spec["image"],
-            "creator": row.owner, "createdAt": row.created_at, "state": row.state,
+            "createdAt": row.created_at, "state": row.state,
             "desiredState": row.desired_state, "operationStatus": row.operation,
             "resources": spec["resources"], "volumes": spec["volumes"],
             "conditions": row.conditions, "reasonCode": row.error,
             "gitUrl": (spec.get("git") or {}).get("repositoryUrl"),
             "gitRef": (spec.get("git") or {}).get("ref"),
             "git": {k: v for k, v in (spec.get("git") or {}).items() if k in {"repositoryUrl", "ref", "directory", "projectId", "projectPath", "pushEnabled"}},
-            "installLog": [], "access": access_info(row, user), "gitAuthor": spec.get("gitAuthor")}
+            "installLog": [], "access": access_info(row), "gitAuthor": spec.get("gitAuthor")}
 
 
-def owned(db, name, user):
+def get_notebook(db, name):
     row = db.get(Notebook, name)
     if not row or row.state == "DELETED":
         raise HTTPException(404, "NOTEBOOK_NOT_FOUND")
-    workspace_resolver.authorize(row.workspace_id, user)
-    if (getattr(row, "spec", {}) or {}).get("tenantId") != user.tenant_id:
-        raise HTTPException(403, "NOTEBOOK_TENANT_ACCESS_DENIED")
-    if row.owner != user.owner and "notebook:manage" not in user.permissions:
-        raise HTTPException(403, "NOTEBOOK_ACCESS_DENIED")
     return row
 
 
-def prepare(request, user, catalog=None, *, validate_git=True):
-    user.require("notebook:create")
-    workspace = workspace_resolver.resolve(request.workspaceId, user)
+def prepare(request, catalog=None, *, validate_git=True):
+    workspace = workspace_resolver.resolve(request.workspaceId)
     from app.notebook.catalog import images
     registered = images() if catalog is None else catalog
     if not any(i["value"] == request.image and i["ide"] == request.ide for i in registered):
@@ -64,8 +58,7 @@ def prepare(request, user, catalog=None, *, validate_git=True):
             raise HTTPException(400, "WORKSPACE_MUST_BE_WRITABLE")
     if not validate_git:
         spec = request.model_dump(exclude_none=True, exclude={"git"})
-        spec.update(workspaceId=workspace.workspace_id, tenantId=user.tenant_id,
-                    ownerLabel=hashlib.sha256(user.owner.encode()).hexdigest()[:40])
+        spec["workspaceId"] = workspace.workspace_id
         return "nb-" + uuid4().hex[:20], spec, workspace
     git_request = request.git
     if git_request is None and config.NOTEBOOK_GITLAB_AUTO_LINK:
@@ -78,29 +71,17 @@ def prepare(request, user, catalog=None, *, validate_git=True):
         if not config.NOTEBOOK_GIT_IMAGE:
             raise HTTPException(400, "GIT_CONFIGURATION_INVALID")
         if git_request.projectName:
-            if user.tenant_id is not None:
-                group_path = config.GITLAB_TENANT_GROUP_PATHS.get(user.tenant_id)
-                if not group_path:
-                    raise HTTPException(503, "GITLAB_TENANT_MAPPING_NOT_CONFIGURED")
-            else:
-                group_path = config.GITLAB_NAMESPACE_PATH
+            group_path = config.GITLAB_NAMESPACE_PATH
             if not group_path or not re.fullmatch(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", group_path):
                 raise HTTPException(503, "GITLAB_NAMESPACE_NOT_CONFIGURED")
             try:
                 level, days = token_policy()
             except GitLabError:
                 raise HTTPException(503, "GITLAB_TOKEN_POLICY_NOT_CONFIGURED") from None
-            if git_request.createIfMissing:
-                user.require("notebook:git-create")
         elif urlsplit(git_request.repositoryUrl).hostname not in config.NOTEBOOK_GIT_HOSTS:
             raise HTTPException(400, "GIT_HOST_NOT_ALLOWED")
-        elif git_request.credentialSecret:
-            # Credential provisioning is operator-managed, never arbitrary secret access.
-            user.require("notebook:git-configure")
     spec = request.model_dump(exclude_none=True)
     spec["workspaceId"] = workspace.workspace_id
-    spec["tenantId"] = user.tenant_id
-    spec["ownerLabel"] = hashlib.sha256(user.owner.encode()).hexdigest()[:40]
     name = "nb-" + uuid4().hex[:20]
     if git_request and git_request.projectName:
         path = f"{group_path}/{git_request.projectName}"
@@ -108,24 +89,23 @@ def prepare(request, user, catalog=None, *, validate_git=True):
         spec["git"].update(projectPath=path,
                            repositoryUrl=config.GITLAB_URL.rstrip("/") + "/" + path + ".git",
                            credentialSecret=name + "-git", pushEnabled=True,
-                           groupPath=group_path, createGroupIfMissing=user.tenant_id is None and group_path == "default",
-                           tenantId=user.tenant_id, tokenAccessLevel=level, tokenTtlDays=days)
+                           groupPath=group_path, createGroupIfMissing=group_path == "default",
+                           tokenAccessLevel=level, tokenTtlDays=days)
     if git_request:
         from app.notebook.identity import git_author
-        spec["gitAuthor"] = git_author(user)
+        spec["gitAuthor"] = git_author()
     return name, spec, workspace
 
 
-def create(request, user):
-    name, spec, workspace = prepare(request, user)
+def create(request):
+    name, spec, workspace = prepare(request)
     with session_factory() as db:
         # Prevent concurrent API creates from claiming the same volume via a namespace lock.
         from sqlalchemy import text
         db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:ns))"), {"ns": workspace.namespace})
         from app.notebook.volumes import validate_volumes
         validate_volumes(db, workspace.namespace, spec)
-        row = Notebook(id=name, owner=user.owner,
-                       namespace=workspace.namespace, workspace_id=workspace.workspace_id, spec=spec, state="PENDING",
+        row = Notebook(id=name, namespace=workspace.namespace, workspace_id=workspace.workspace_id, spec=spec, state="PENDING",
                        desired_state="RUNNING", operation="CREATING", policies={}, conditions=[])
         db.add(row)
         db.commit()
@@ -133,11 +113,10 @@ def create(request, user):
         return read(row)
 
 
-def action(name, user, desired, policies=None, force=False):
-    user.require("notebook:force-delete" if force else {"RUNNING": "notebook:start", "STOPPED": "notebook:stop", "DELETED": "notebook:delete"}[desired])
+def action(name, desired, policies=None, force=False):
     with session_factory() as db:
         db.execute(select(Notebook).where(Notebook.id == name).with_for_update())
-        row = owned(db, name, user)
+        row = get_notebook(db, name)
         if force and row.operation != "DELETE_FAILED":
             raise HTTPException(409, "FORCE_REQUIRES_DELETE_FAILURE")
         if desired == "DELETED" and row.operation in {"DELETING", "FORCE_DELETING"}:
@@ -148,8 +127,6 @@ def action(name, user, desired, policies=None, force=False):
             if policies is not None:
                 if set(policies) - {v["name"] for v in row.spec["volumes"]}:
                     raise HTTPException(400, "UNKNOWN_VOLUME")
-                if "DELETE" in policies.values():
-                    user.require("notebook:volume-delete")
                 row.policies = policies
             row.operation = "FORCE_DELETING" if force else "DELETING"
         else:
@@ -185,7 +162,7 @@ def reconcile(row, cluster):
         done = True
         for v in spec["volumes"]:
             if row.policies.get(v["name"], "RETAIN") == "DELETE":
-                done = cluster.delete_pvc(ns, v["name"], spec["ownerLabel"]) and done
+                done = cluster.delete_pvc(ns, v["name"]) and done
         if done:
             from app.notebook.gitlab import cleanup
             cleanup(row, cluster)

@@ -146,7 +146,7 @@ class Cluster:
         secret_name = (spec.get("git") or {}).get("credentialSecret")
         if secret_name:
             secret = self.core.read_namespaced_secret(secret_name, ns)
-            if (secret.metadata.labels or {}).get("wlm-owner") != spec["ownerLabel"]:
+            if (secret.metadata.labels or {}).get("wlm-notebook") != name:
                 raise ValueError("GIT_CREDENTIAL_ACCESS_DENIED")
             if "askpass" not in (secret.data or {}):
                 raise ValueError("GIT_CREDENTIAL_INVALID")
@@ -157,23 +157,25 @@ class Cluster:
                     raise ValueError("PVC_TERMINATING")
                 if v["source"] == "NEW" and (pvc.metadata.labels or {}).get("wlm-notebook") != name:
                     raise ValueError("PVC_ALREADY_EXISTS")
-                if v["source"] == "EXISTING" and (pvc.metadata.labels or {}).get("wlm-owner") != spec["ownerLabel"]:
+                # EXISTING은 WLM이 만든(wlm-notebook 라벨) PVC만 재사용한다.
+                if v["source"] == "EXISTING" and not (pvc.metadata.labels or {}).get("wlm-notebook"):
                     raise ValueError("PVC_ACCESS_DENIED")
             except ApiException as e:
                 if e.status != 404 or v["source"] != "NEW":
                     raise
                 body = {"apiVersion": "v1", "kind": "PersistentVolumeClaim",
-                        "metadata": {"name": v["name"], "labels": {"wlm-notebook": name, "wlm-owner": spec["ownerLabel"]}},
+                        "metadata": {"name": v["name"], "labels": {"wlm-notebook": name}},
                         "spec": {"accessModes": [v["accessMode"]], "resources": {"requests": {"storage": f'{v["sizeGi"]}Gi'}}}}
                 if v.get("storageClass"):
                     body["spec"]["storageClassName"] = v["storageClass"]
                 self.core.create_namespaced_persistent_volume_claim(ns, body)
         self.custom.create_namespaced_custom_object("kubeflow.org", "v1", ns, "notebooks", manifest(name, ns, spec, git_image))
 
-    def delete_pvc(self, ns, name, owner_label):
+    def delete_pvc(self, ns, name):
         try:
             pvc = self.core.read_namespaced_persistent_volume_claim(name, ns)
-            if (pvc.metadata.labels or {}).get("wlm-owner") != owner_label:
+            # WLM이 만든(wlm-notebook 라벨) PVC만 삭제한다.
+            if not (pvc.metadata.labels or {}).get("wlm-notebook"):
                 raise ValueError("PVC_ACCESS_DENIED")
             # Do not delete a shared PVC mounted by any other pod.
             for pod in self.core.list_namespaced_pod(ns).items:

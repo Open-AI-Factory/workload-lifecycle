@@ -4,7 +4,6 @@ from unittest.mock import patch
 from types import SimpleNamespace
 from app.core.config import config
 from app.notebook.access import access_info
-from app.notebook.auth import Principal
 
 
 class AccessTests(unittest.TestCase):
@@ -15,7 +14,7 @@ class AccessTests(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def test_ready_includes_login_and_direct_url(self):
-        result=access_info(self.row,Principal("user",{"notebook:access"}))
+        result=access_info(self.row)
         self.assertTrue(result["ready"])
         self.assertEqual(result["url"],"http://gateway:31080/notebook/ns/nb-test/")
         self.assertIn("/oauth2/start?rd=",result["loginUrl"])
@@ -28,7 +27,9 @@ class AccessTests(unittest.TestCase):
         self.row.spec={}
         self.assertEqual(access_info(self.row)["reasonCode"],"NOTEBOOK_ROUTE_NOT_READY")
 
-    def test_no_access_permission_hides_url(self):
-        result=access_info(self.row,Principal("user",{"resource:read"}))
+    def test_missing_gateway_hides_url(self):
+        with patch.object(config,"NOTEBOOK_PUBLIC_BASE_URL",""):
+            result=access_info(self.row)
         self.assertFalse(result["ready"])
         self.assertIsNone(result["loginUrl"])
+        self.assertEqual(result["reasonCode"],"NOTEBOOK_GATEWAY_NOT_CONFIGURED")
