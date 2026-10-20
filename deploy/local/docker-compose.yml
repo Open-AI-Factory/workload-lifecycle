@@ -16,5 +16,48 @@ services:
       timeout: 3s
       retries: 15
 
+  # Celery broker(db 1) / result backend(db 2)
+  redis:
+    image: redis:7-alpine
+    container_name: aifactory-wlm-local-redis
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - wlm-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  # ML Metadata gRPC server (SQLite backend). amd64-only image.
+  mlmd:
+    image: gcr.io/tfx-oss-public/ml_metadata_store_server:1.21.0
+    platform: linux/amd64
+    container_name: aifactory-wlm-local-mlmd
+    # Image entrypoint ignores `command`; it reads these env vars instead.
+    environment:
+      GRPC_PORT: "8080"
+      METADATA_STORE_SERVER_CONFIG_FILE: /etc/mlmd/config.pbtxt
+    configs:
+      - source: mlmd-config
+        target: /etc/mlmd/config.pbtxt
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - wlm-mlmd-data:/mlmd
+
+configs:
+  mlmd-config:
+    content: |
+      connection_config {
+        sqlite {
+          filename_uri: "/mlmd/metadata.db"
+          connection_mode: READWRITE_OPENCREATE
+        }
+      }
+
 volumes:
   wlm-postgres-data:
+  wlm-redis-data:
+  wlm-mlmd-data:
