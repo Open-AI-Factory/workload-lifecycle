@@ -1,6 +1,4 @@
 from contextlib import asynccontextmanager
-import asyncio
-import contextlib
 
 from fastapi import FastAPI, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,15 +19,16 @@ from app.endpoint import router
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    from app.notebook.service import worker
-    task = asyncio.create_task(worker()) if config.NOTEBOOK_NAMESPACE or config.NOTEBOOK_WORKSPACE_NAMESPACES else None
+    from app.notebook.service import start_worker
+    reconciler = start_worker() if config.NOTEBOOK_NAMESPACE or config.NOTEBOOK_WORKSPACE_NAMESPACES else None
     try:
         yield
     finally:
-        if task:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+        if reconciler:
+            stop, thread = reconciler
+            stop.set()
+            # 진행 중인 sync_once가 끝날 때까지 잠시 기다림 (daemon 스레드라 종료를 막지는 않음)
+            thread.join(timeout=10)
 
 
 def init_routers(app: FastAPI) -> None:

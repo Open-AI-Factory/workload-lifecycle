@@ -1,7 +1,7 @@
-import asyncio
 import hashlib
 import logging
 import re
+import threading
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -225,16 +225,21 @@ def sync_once(cluster):
         db.commit()
 
 
-async def worker():
+def worker(stop: threading.Event):
     cluster = None
-    while True:
+    while not stop.is_set():
         try:
             if cluster is None:
-                cluster = await asyncio.to_thread(Cluster)
-            await asyncio.to_thread(sync_once, cluster)
-        except asyncio.CancelledError:
-            raise
+                cluster = Cluster()
+            sync_once(cluster)
         except Exception:
             logger.warning("Notebook reconciliation unavailable")
             cluster = None
-        await asyncio.sleep(max(1, config.NOTEBOOK_SYNC_SECONDS))
+        stop.wait(max(1, config.NOTEBOOK_SYNC_SECONDS))
+
+
+def start_worker():
+    stop = threading.Event()
+    thread = threading.Thread(target=worker, args=(stop,), name="notebook-reconciler", daemon=True)
+    thread.start()
+    return stop, thread
