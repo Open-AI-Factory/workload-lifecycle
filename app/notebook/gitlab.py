@@ -39,6 +39,11 @@ def provision(row, client, gitlab=None):
         raise GitLabError("GITLAB_NAMESPACE_MISMATCH")
     project = api.ensure_project(git["projectPath"], git["createIfMissing"], namespace_id=group["id"],
                                  display_name=row.spec.get("displayName"))
+    # 목록에서 선택한 저장소가 생성 요청 이후 이름 변경·이동돼 같은 경로가 다른 프로젝트를 가리키면 중단
+    if git.get("projectId") and git["projectId"] != project["id"]:
+        raise GitLabError("GITLAB_PROJECT_PATH_MISMATCH")
+    if not git.get("ref"):
+        git = {**git, "ref": project.get("default_branch") or "main"}
     secret_name = git["credentialSecret"]
     # read_secret: 없으면 None, 조회 자체가 실패하면 NotebookApiException
     secret = client.read_secret(row.namespace, secret_name)

@@ -1,7 +1,6 @@
 import re
 from datetime import datetime
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -29,7 +28,7 @@ class Resources(Input):
 
 class Volume(Input):
     kind: Literal["WORKSPACE", "DATA"] = Field(description="WORKSPACE는 코드 작업공간, DATA는 데이터 볼륨입니다. 생성 시 WORKSPACE는 정확히 1개 필요합니다.")
-    source: Literal["NEW", "EXISTING"] = Field(default="NEW", description="NEW는 새 PVC 생성, EXISTING은 같은 namespace의 본인 소유 미사용 PVC 재사용입니다.")
+    source: Literal["NEW", "EXISTING"] = Field(default="NEW", description="NEW는 새 PVC 생성, EXISTING은 GET /api/notebook-volumes에서 reusable=true인 기존 PVC 재사용입니다.")
     name: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", description="PVC 이름. namespace 안에서 식별되며 EXISTING은 조회 결과의 이름을 사용합니다.", examples=["notebook-test-code"])
     sizeGi: int = Field(default=10, gt=0, description="새 PVC의 요청 용량(Gi). EXISTING의 용량을 변경하지 않습니다.")
     storageClass: str | None = Field(default=None, description="허용된 StorageClass 이름. 생략하면 클러스터 기본값을 사용합니다.", examples=["rook-ceph-block"])
@@ -46,26 +45,19 @@ class Volume(Input):
 
 
 class Git(Input):
-    repositoryUrl: str | None = Field(default=None, description="기존 저장소 HTTPS URL. projectName과 동시에 지정하지 않습니다. URL에 인증정보를 넣지 마세요.")
-    projectName: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,40}$", description="관리형 GitLab 프로젝트 경로 이름. 1차년도에는 default/{projectName}으로 조회·생성합니다. 같은 이름의 저장소는 재사용합니다.", examples=["notebook-test"])
-    createIfMissing: bool = Field(default=False, description="관리형 프로젝트가 없으면 생성합니다. notebook:git-create 권한이 필요합니다.")
-    ref: str = Field(default="main", pattern=r"^[A-Za-z0-9][A-Za-z0-9_./-]*$", description="checkout할 branch/tag/commit. 실제 존재 여부는 생성 처리에서 확인합니다.")
-    directory: str = Field(default="project", pattern=r"^[A-Za-z0-9_-]+$", description="Workspace 볼륨 안의 clone 디렉터리 이름.")
-    credentialSecret: str | None = Field(default=None, pattern=r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", description="외부 저장소 인증용 기존 Secret 이름. 관리형 projectName 사용 시 생략합니다.")
+    """저장소 기본 브랜치를 Workspace 볼륨의 project 디렉터리(/home/jovyan/project 등)에 clone합니다."""
+    source: Literal["NEW", "EXISTING"] = Field(description="NEW는 새 GitLab 저장소 생성, EXISTING은 GET /api/notebook-repositories에서 available=true인 기존 저장소 사용입니다. volumes[].source와 같은 방식입니다.")
+    projectName: str = Field(min_length=1, max_length=255, description="관리 그룹({GITLAB_NAMESPACE_PATH}) 바로 아래 저장소 이름(경로). NEW는 소문자·숫자·하이픈 41자 이내이며 이미 있으면 409, EXISTING은 목록의 projectName을 그대로 사용합니다.", examples=["notebook-test"])
 
     @model_validator(mode="after")
-    def url(self):
-        if bool(self.repositoryUrl) == bool(self.projectName):
-            raise ValueError("Specify exactly one repositoryUrl or managed projectName")
-        if self.projectName:
-            if self.credentialSecret:
-                raise ValueError("Managed projects provision credentials automatically")
-            return self
-        if self.createIfMissing:
-            raise ValueError("createIfMissing requires a managed projectName")
-        url = urlsplit(self.repositoryUrl)
-        if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment:
-            raise ValueError("Git requires an HTTPS URL without embedded credentials")
+    def name(self):
+        if self.source == "NEW":
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", self.projectName):
+                raise ValueError("New projectName must be 1-41 lowercase letters, digits or hyphens")
+        # GitLab 프로젝트 경로 규칙 (슬래시 불가: 관리 그룹 바로 아래만 사용)
+        elif (not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", self.projectName)
+              or self.projectName.endswith((".git", ".atom")) or ".." in self.projectName):
+            raise ValueError("Invalid existing projectName")
         return self
 
 
@@ -77,7 +69,7 @@ class Create(Input):
         "volumes": [{"kind": "WORKSPACE", "source": "NEW", "name": "notebook-test-code",
                      "sizeGi": 10, "storageClass": "rook-ceph-block",
                      "accessMode": "ReadWriteOnce", "mountPath": "/home/jovyan"}],
-        "git": {"projectName": "notebook-test", "createIfMissing": True, "ref": "main", "directory": "project"}
+        "git": {"source": "NEW", "projectName": "notebook-test"}
     }]})
     workspaceId: str | None = Field(default=None, min_length=1, max_length=128, description="2차년도 확장용. 1차년도에는 생략하세요.")
     displayName: str = Field(min_length=1, max_length=255, description="화면에 표시할 Notebook 이름. notebookId와 다릅니다.", examples=["notebook-test"])
@@ -86,7 +78,7 @@ class Create(Input):
     image: str = Field(description="GET /api/notebook-images에서 조회한 해당 IDE 이미지 주소.", examples=["ghcr.io/kubeflow/kubeflow/notebook-servers/jupyter-scipy:v1.11.0"])
     resources: Resources = Field(default_factory=Resources, description="CPU·메모리·GPU 요청과 제한.")
     volumes: list[Volume] = Field(description="연결할 PVC 목록. Workspace 1개와 선택적 Data 볼륨들.")
-    git: Git | None = Field(default=None, description="선택적 Git 연결. 생략 시 서버 자동 연결 설정에 따릅니다. 토큰 값은 요청하지 않습니다.")
+    git: Git = Field(description="연결할 GitLab 저장소(필수). 저장소 1개에는 삭제되지 않은 Notebook 1개만 연결할 수 있습니다. 토큰 값은 요청하지 않습니다.")
 
     @model_validator(mode="after")
     def mounts(self):
@@ -117,9 +109,11 @@ class Launch(Input):
 
 
 class GitDetail(BaseModel):
-    repositoryUrl: str | None = Field(default=None, description="기존 저장소 HTTPS URL. projectName과 동시에 지정하지 않습니다. URL에 인증정보를 넣지 마세요.")
-    ref: str | None = Field(default=None, description="checkout할 branch/tag/commit. 실제 존재 여부는 생성 처리에서 확인합니다.")
-    directory: str | None = Field(default=None, description="Workspace 볼륨 안의 clone 디렉터리 이름.")
+    source: Literal["NEW", "EXISTING"] | None = Field(default=None, description="생성 요청 시 저장소 선택 방식.")
+    projectName: str | None = Field(default=None, description="관리 그룹 아래 저장소 이름(경로).")
+    repositoryUrl: str | None = Field(default=None, description="clone에 사용하는 GitLab HTTPS 주소.")
+    ref: str | None = Field(default=None, description="checkout한 브랜치(저장소 기본 브랜치).")
+    directory: str | None = Field(default=None, description="Workspace 볼륨 안의 clone 디렉터리 이름(project 고정).")
     projectId: int | None = Field(default=None, description="GitLab 프로젝트 ID.")
     projectPath: str | None = Field(default=None, description="그룹을 포함한 GitLab 프로젝트 경로.")
     pushEnabled: bool | None = Field(default=None, description="Notebook에 프로젝트 clone/push 인증을 연결했는지 여부. 보호 브랜치 정책은 별도로 적용됩니다.")
@@ -170,6 +164,20 @@ class NotebookVolumeSummary(BaseModel):
     inUse: bool = Field(description="namespace의 Pod가 해당 PVC를 사용 중인지 여부.")
     reusable: bool = Field(description="기존 PVC 선택 가능 여부. 조회는 예약이 아니며 생성 시 다시 검증합니다.")
     reasonCode: str | None = Field(default=None, description="오류·불가 사유 코드. 정상 상태에서는 null.")
+
+
+class NotebookRepositorySummary(BaseModel):
+    projectName: str = Field(description="저장소 이름(경로). 생성 요청에 git.source=EXISTING, git.projectName으로 그대로 넣습니다.", examples=["notebook-test"])
+    projectId: int = Field(description="GitLab 프로젝트 ID (참고용).", examples=[42])
+    name: str = Field(description="GitLab 프로젝트 표시 이름.")
+    projectPath: str = Field(description="그룹을 포함한 GitLab 프로젝트 경로.", examples=["default/notebook-test"])
+    description: str | None = Field(default=None, description="GitLab 프로젝트 설명.")
+    defaultBranch: str | None = Field(default=None, description="기본 브랜치. Notebook에는 이 브랜치가 clone됩니다. 빈 저장소는 null입니다.")
+    webUrl: str | None = Field(default=None, description="GitLab 웹 주소.")
+    lastActivityAt: datetime | None = Field(default=None, description="마지막 활동 시각.")
+    available: bool = Field(description="새 Notebook을 연결할 수 있는지 여부. 삭제되지 않은 Notebook이 이미 연결돼 있으면 false입니다.")
+    notebookId: str | None = Field(default=None, description="이미 연결된 Notebook ID. available=true면 null입니다.")
+    reasonCode: str | None = Field(default=None, description="선택 불가 사유 코드(GIT_REPOSITORY_IN_USE, GIT_REPOSITORY_EMPTY). 선택 가능하면 null입니다.")
 
 
 class NotebookError(BaseModel):

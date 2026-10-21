@@ -13,10 +13,17 @@ from app.endpoint.notebook import listing
 class WorkspaceTests(unittest.TestCase):
     def test_preview_skips_all_git_validation(self):
         from app.notebook.schema import Preview
-        spec = test_notebook.spec()
-        spec["git"] = {"repositoryUrl": "invalid", "projectName": "invalid value"}
-        with patch.object(config, "NOTEBOOK_GIT_IMAGE", ""), patch.object(config, "NOTEBOOK_GITLAB_AUTO_LINK", True):
-            _, result, _ = prepare(Preview(**spec), [{"value": "allowed-image", "ide": "jupyter"}], validate_git=False)
+        body = test_notebook.body()
+        body["git"] = {"repositoryUrl": "invalid", "projectName": "invalid value"}
+        with patch.object(config, "NOTEBOOK_GIT_IMAGE", ""):
+            _, result, _ = prepare(Preview(**body), [{"value": "allowed-image", "ide": "jupyter"}], validate_git=False)
+        self.assertNotIn("git", result)
+
+    def test_preview_does_not_require_git(self):
+        from app.notebook.schema import Preview
+        body = test_notebook.body()
+        body.pop("git")
+        _, result, _ = prepare(Preview(**body), [{"value": "allowed-image", "ide": "jupyter"}], validate_git=False)
         self.assertNotIn("git", result)
 
     def setUp(self):
@@ -60,10 +67,13 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 503)
 
     def test_prepare_uses_workspace_namespace(self):
-        spec = test_notebook.spec()
-        spec.pop("git")
-        spec["workspaceId"] = "research"
-        _, prepared, context = prepare(Create(**spec), [{"value": "allowed-image", "ide": "jupyter"}])
+        body = test_notebook.body()
+        body["workspaceId"] = "research"
+        gl = Mock()
+        gl.find_project.return_value = None
+        with patch.object(config, "NOTEBOOK_GIT_IMAGE", "git-image"), patch("app.notebook.repositories.GitLabClient", return_value=gl), \
+                patch.object(config, "GITLAB_NOTEBOOK_TOKEN_ACCESS_LEVEL", 30), patch.object(config, "GITLAB_NOTEBOOK_TOKEN_TTL_DAYS", 7):
+            _, prepared, context = prepare(Create(**body), [{"value": "allowed-image", "ide": "jupyter"}])
         self.assertEqual(prepared["workspaceId"], "research")
         self.assertEqual(context.namespace, "research-ns")
         self.assertNotIn("ownerLabel", prepared)

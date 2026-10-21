@@ -60,11 +60,12 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(caught.exception.detail, "NOTEBOOK_IMAGE_CATALOG_UNAVAILABLE")
 
     def test_managed_git_contract(self):
-        self.assertTrue(Git(projectName="training", createIfMissing=True).createIfMissing)
+        self.assertEqual(Git(source="NEW", projectName="training").source, "NEW")
+        self.assertEqual(set(Git.model_fields), {"source", "projectName"})   # 요청 필드는 두 개뿐
         with self.assertRaises(ValidationError):
-            Git(projectName="training", repositoryUrl="https://example.com/repo.git")
+            Git(source="NEW", projectName="training", repositoryUrl="https://example.com/repo.git")
         with self.assertRaises(ValidationError):
-            Git(repositoryUrl="https://example.com/repo.git", createIfMissing=True)
+            Git(source="NEW", projectName="training", credentialSecret="s")
 
     def test_push_credentials_are_mounted_only_when_enabled(self):
         spec = test_notebook.spec()

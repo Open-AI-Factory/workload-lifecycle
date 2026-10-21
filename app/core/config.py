@@ -51,7 +51,6 @@ class Config(BaseSettings):
     NOTEBOOK_SYNC_SECONDS: int = 10
     NOTEBOOK_OPERATION_TIMEOUT: int = 300
     NOTEBOOK_PUBLIC_BASE_URL: str = ""
-    NOTEBOOK_GIT_HOSTS: list[str] = []
     NOTEBOOK_GIT_IMAGE: str = ""
     # 1차년도 단일 계정 기준 Git 커밋 작성자
     NOTEBOOK_GIT_AUTHOR_NAME: str = "aifactory-wlm"
@@ -64,8 +63,6 @@ class Config(BaseSettings):
     GITLAB_API_TOKEN: SecretStr = SecretStr("")
     GITLAB_NAMESPACE_ID: int = 0
     GITLAB_NAMESPACE_PATH: str = "default"
-    # Opt in after the Notebook token role/lifetime are approved and configured.
-    NOTEBOOK_GITLAB_AUTO_LINK: bool = False
     GITLAB_NOTEBOOK_TOKEN_ACCESS_LEVEL: int = 0
     GITLAB_NOTEBOOK_TOKEN_TTL_DAYS: int = 0
     GITLAB_CA_FILE: str = ""

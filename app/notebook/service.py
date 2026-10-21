@@ -1,9 +1,6 @@
-import hashlib
 import logging
-import re
 import threading
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -13,10 +10,13 @@ from app.core.db.session import session_factory
 from app.notebook.client import STOP, NotebookClient
 from app.notebook.model import Notebook
 from app.notebook.workspace import workspace_resolver
-from app.notebook.schema import Git
+from app.notebook.repositories import check_repository, ensure_repository_free, lock_repository, managed_group_path
 from app.gitlab.client import GitLabError, token_policy
 
 logger = logging.getLogger(__name__)
+
+# Workspace 볼륨 안의 clone 디렉터리 (요청으로 받지 않고 고정)
+GIT_DIRECTORY = "project"
 
 
 def read(row):
@@ -31,7 +31,7 @@ def read(row):
             "conditions": row.conditions, "reasonCode": row.error,
             "gitUrl": (spec.get("git") or {}).get("repositoryUrl"),
             "gitRef": (spec.get("git") or {}).get("ref"),
-            "git": {k: v for k, v in (spec.get("git") or {}).items() if k in {"repositoryUrl", "ref", "directory", "projectId", "projectPath", "pushEnabled"}},
+            "git": {k: v for k, v in (spec.get("git") or {}).items() if k in {"source", "projectName", "repositoryUrl", "ref", "directory", "projectId", "projectPath", "pushEnabled"}},
             "installLog": [], "access": access_info(row), "gitAuthor": spec.get("gitAuthor")}
 
 
@@ -61,39 +61,34 @@ def prepare(request, catalog=None, *, validate_git=True):
         spec["workspaceId"] = workspace.workspace_id
         return "nb-" + uuid4().hex[:20], spec, workspace
     git_request = request.git
-    if git_request is None and config.NOTEBOOK_GITLAB_AUTO_LINK:
-        # Preserve explicit projectName paths; names outside the Git slug contract
-        # get a deterministic hash so Unicode/truncation cannot collide.
-        project_name = request.displayName if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", request.displayName) else "notebook-" + hashlib.sha256(request.displayName.encode()).hexdigest()[:20]
-        git_request = Git(projectName=project_name, createIfMissing=True)
-    group_path = None
-    if git_request:
-        if not config.NOTEBOOK_GIT_IMAGE:
-            raise HTTPException(400, "GIT_CONFIGURATION_INVALID")
-        if git_request.projectName:
-            group_path = config.GITLAB_NAMESPACE_PATH
-            if not group_path or not re.fullmatch(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", group_path):
-                raise HTTPException(503, "GITLAB_NAMESPACE_NOT_CONFIGURED")
-            try:
-                level, days = token_policy()
-            except GitLabError:
-                raise HTTPException(503, "GITLAB_TOKEN_POLICY_NOT_CONFIGURED") from None
-        elif urlsplit(git_request.repositoryUrl).hostname not in config.NOTEBOOK_GIT_HOSTS:
-            raise HTTPException(400, "GIT_HOST_NOT_ALLOWED")
-    spec = request.model_dump(exclude_none=True)
+    if not config.NOTEBOOK_GIT_IMAGE:
+        raise HTTPException(400, "GIT_CONFIGURATION_INVALID")
+    group_path = managed_group_path()
+    try:
+        level, days = token_policy()
+    except GitLabError:
+        raise HTTPException(503, "GITLAB_TOKEN_POLICY_NOT_CONFIGURED") from None
+    # NEW: 이미 있으면 409 / EXISTING: 없음 404·보관 400·빈 저장소 409 (생성 요청 시점에 바로 응답)
+    project = check_repository(git_request.source, git_request.projectName, group_path)
+    git = git_request.model_dump(exclude_none=True)
+    if project is not None:
+        path = project["path_with_namespace"]   # GitLab의 실제 대소문자 경로
+        git.update(projectId=project["id"], ref=project["default_branch"])
+    else:
+        path = f"{group_path}/{git_request.projectName}"   # ref 생략 시 provision에서 기본 브랜치로 채움
+    new = git_request.source == "NEW"
+    spec = request.model_dump(exclude_none=True, exclude={"git"})
     spec["workspaceId"] = workspace.workspace_id
     name = "nb-" + uuid4().hex[:20]
-    if git_request and git_request.projectName:
-        path = f"{group_path}/{git_request.projectName}"
-        spec["git"] = git_request.model_dump(exclude_none=True)
-        spec["git"].update(projectPath=path,
-                           repositoryUrl=config.GITLAB_URL.rstrip("/") + "/" + path + ".git",
-                           credentialSecret=name + "-git", pushEnabled=True,
-                           groupPath=group_path, createGroupIfMissing=group_path == "default",
-                           tokenAccessLevel=level, tokenTtlDays=days)
-    if git_request:
-        from app.notebook.identity import git_author
-        spec["gitAuthor"] = git_author()
+    git.update(projectName=path.rsplit("/", 1)[-1], projectPath=path, directory=GIT_DIRECTORY,
+               repositoryUrl=config.GITLAB_URL.rstrip("/") + "/" + path + ".git",
+               credentialSecret=name + "-git", pushEnabled=True,
+               # 내부 처리용: provision에서 NEW만 저장소(필요 시 default 그룹) 생성
+               groupPath=group_path, createIfMissing=new, createGroupIfMissing=new and group_path == "default",
+               tokenAccessLevel=level, tokenTtlDays=days)
+    spec["git"] = git
+    from app.notebook.identity import git_author
+    spec["gitAuthor"] = git_author()
     return name, spec, workspace
 
 
@@ -103,6 +98,9 @@ def create(request):
         # Prevent concurrent API creates from claiming the same volume via a namespace lock.
         from sqlalchemy import text
         db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:ns))"), {"ns": workspace.namespace})
+        # 저장소 1개 : Notebook 1개 (같은 저장소 동시 생성은 잠금으로 직렬화)
+        lock_repository(db, spec["git"]["projectPath"])
+        ensure_repository_free(db, spec["git"]["projectPath"], spec["git"].get("projectId"))
         from app.notebook.volumes import validate_volumes
         validate_volumes(db, workspace.namespace, spec)
         row = Notebook(id=name, namespace=workspace.namespace, workspace_id=workspace.workspace_id, spec=spec, state="PENDING",

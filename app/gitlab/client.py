@@ -10,7 +10,7 @@ class GitLabError(Exception):
              "GITLAB_NAMESPACE_NOT_CONFIGURED", "GITLAB_NAMESPACE_MISMATCH", "GITLAB_PROJECT_NOT_FOUND",
              "GITLAB_PROJECT_CREATE_FAILED", "GITLAB_PROJECT_PATH_MISMATCH", "GITLAB_CLONE_URL_MISMATCH",
              "GITLAB_TOKEN_POLICY_NOT_CONFIGURED", "GITLAB_TOKEN_LIST_INVALID",
-             "GITLAB_TOKEN_CREATE_FAILED", "GITLAB_TOKEN_REVOKE_FAILED"}
+             "GITLAB_TOKEN_CREATE_FAILED", "GITLAB_TOKEN_REVOKE_FAILED", "GITLAB_PROJECT_LIST_INVALID"}
 
     def __init__(self, code):
         self.code = code if code in self.CODES else "GITLAB_REQUEST_FAILED"
@@ -87,6 +87,29 @@ class GitLabClient:
         if project.get("http_url_to_repo") != expected:
             raise GitLabError("GITLAB_CLONE_URL_MISMATCH")
         return project
+
+    def find_project(self, path):
+        """경로로 프로젝트 조회. 없으면 None"""
+        return self.request("GET", "/projects/" + quote(path, safe=""), missing=True)
+
+    def list_group_projects(self, group_path, search=None, max_pages=50):
+        """그룹 바로 아래(하위 그룹 제외)의 보관(archived)되지 않은 프로젝트 목록. 그룹이 아직 없으면 빈 목록
+        simple=true는 marked_for_deletion_* 필드를 빼므로 쓰지 않는다 (삭제 예약 프로젝트 판별에 필요)"""
+        query = "include_subgroups=false&archived=false&order_by=path&sort=asc&per_page=100"
+        if search:
+            query += "&search=" + quote(search, safe="")
+        projects = []
+        for page in range(1, max_pages + 1):
+            items = self.request("GET", f"/groups/{quote(group_path, safe='')}/projects?{query}&page={page}",
+                                 missing=page == 1)
+            if items is None:
+                return []
+            if not isinstance(items, list):
+                raise GitLabError("GITLAB_PROJECT_LIST_INVALID")
+            projects.extend(items)
+            if len(items) < 100:
+                break
+        return projects
 
     def revoke_named_tokens(self, project_id, name):
         # A lost POST response cannot recover the token value. Revoke by the reserved

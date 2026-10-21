@@ -24,7 +24,7 @@ from app.endpoint.notebook import notebook_router
 class GitLabWorkflowTests(unittest.TestCase):
     def setUp(self):
         settings = {"NOTEBOOK_NAMESPACE": "test", "NOTEBOOK_WORKSPACE_ENABLED": False,
-                    "NOTEBOOK_GITLAB_AUTO_LINK": True, "NOTEBOOK_GIT_IMAGE": "approved-git",
+                    "NOTEBOOK_GIT_IMAGE": "approved-git",
                     "GITLAB_URL": "https://git.example.com", "GITLAB_NAMESPACE_PATH": "default",
                     "GITLAB_NAMESPACE_ID": 0,
                     "GITLAB_NOTEBOOK_TOKEN_ACCESS_LEVEL": 30, "GITLAB_NOTEBOOK_TOKEN_TTL_DAYS": 7}
@@ -33,14 +33,21 @@ class GitLabWorkflowTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def request(self, display="training"):
-        body = test_notebook.spec()
-        body.pop("git")
-        body["displayName"] = display
-        return Create(**body)
+    def request(self, git=None):
+        return Create(**test_notebook.body(git or {"source": "NEW", "projectName": "training"}))
 
-    def prepared(self, display="training"):
-        return prepare(self.request(display), [{"value": "allowed-image", "ide": "jupyter"}])[1]
+    def prepared(self, git=None, project=None):
+        # project: GitLab에 이미 있는 저장소(find_project 결과). None이면 없음
+        gl = Mock()
+        gl.find_project.return_value = project
+        with patch("app.notebook.repositories.GitLabClient", return_value=gl):
+            return prepare(self.request(git), [{"value": "allowed-image", "ide": "jupyter"}])[1]
+
+    def existing(self, **overrides):
+        project = {"id": 42, "name": "Existing", "path": "Existing-Repo", "path_with_namespace": "default/Existing-Repo",
+                   "default_branch": "develop", "archived": False}
+        project.update(overrides)
+        return project
 
     def api(self, results):
         api = object.__new__(GitLabClient)
@@ -68,13 +75,17 @@ class GitLabWorkflowTests(unittest.TestCase):
             annotations={"gitlab-token-id": token_id, "gitlab-token-expires-at": expiry}),
             data={"token": "encoded-fake-token", "askpass": "encoded-script"})
 
-    def test_gitless_request_prepares_default_group_and_notebook_secret(self):
+    def test_new_repository_prepares_default_group_and_notebook_secret(self):
         spec = self.prepared()
+        self.assertEqual(spec["git"]["source"], "NEW")
+        self.assertTrue(spec["git"]["createIfMissing"])
         self.assertTrue(spec["git"]["createGroupIfMissing"])
         self.assertEqual(spec["git"]["groupPath"], "default")
         self.assertTrue(spec["git"]["pushEnabled"])
         self.assertNotIn("token", spec["git"])
-        self.assertNotIn("tenantId", spec["git"])
+        self.assertNotIn("projectId", spec["git"])
+        self.assertNotIn("ref", spec["git"])  # provision에서 기본 브랜치로 채움
+        self.assertEqual(spec["git"]["directory"], "project")   # 요청으로 받지 않고 고정
         self.assertEqual(spec["gitAuthor"]["source"], "CONFIG")
 
     def test_project_name_only_path_and_notebook_specific_credentials(self):
@@ -84,14 +95,87 @@ class GitLabWorkflowTests(unittest.TestCase):
         self.assertEqual(a["git"]["projectPath"], "default/training")
         self.assertEqual(a["git"]["repositoryUrl"], "https://git.example.com/default/training.git")
 
-    def test_unicode_names_are_deterministic_and_distinct(self):
-        a = self.prepared(display="학습 노트북")["git"]["projectPath"]
-        self.assertEqual(a, self.prepared(display="학습 노트북")["git"]["projectPath"])
-        self.assertNotEqual(a, self.prepared(display="학습노트북")["git"]["projectPath"])
+    def test_new_repository_name_taken_is_conflict(self):
+        with self.assertRaises(HTTPException) as caught:
+            self.prepared(project=self.existing(path_with_namespace="default/training"))
+        self.assertEqual((caught.exception.status_code, caught.exception.detail), (409, "GIT_REPOSITORY_ALREADY_EXISTS"))
 
-    def test_auto_link_opt_out_preserves_gitless_requests(self):
-        with patch.object(config, "NOTEBOOK_GITLAB_AUTO_LINK", False):
-            self.assertNotIn("git", self.prepared())
+    def test_git_is_required(self):
+        from pydantic import ValidationError
+        body = test_notebook.body()
+        body.pop("git")
+        with self.assertRaises(ValidationError):
+            Create(**body)
+
+    def test_git_source_validation(self):
+        from pydantic import ValidationError
+        invalid = ({"projectName": "x"}, {"source": "NEW"}, {"source": "COPY", "projectName": "x"},
+                   {"source": "NEW", "projectName": "Has-Upper"}, {"source": "NEW", "projectName": "a" * 42},
+                   {"source": "EXISTING", "projectName": "team/repo"}, {"source": "EXISTING", "projectName": "repo.git"},
+                   {"source": "EXISTING", "projectName": "../repo"},
+                   {"source": "NEW", "projectName": "x", "createIfMissing": True},
+                   {"source": "EXISTING", "projectName": "x", "projectId": 42},
+                   {"source": "EXISTING", "repositoryUrl": "https://git.example.com/a/b.git"})
+        for git in invalid:
+            with self.assertRaises(ValidationError, msg=str(git)):
+                Create(**test_notebook.body(git))
+        # 기존 저장소 이름은 GitLab 경로 규칙(대문자·점·밑줄 포함) 허용
+        Create(**test_notebook.body({"source": "EXISTING", "projectName": "My_Repo.v2"}))
+
+    def test_existing_repository_uses_gitlab_path_and_default_branch(self):
+        git = self.prepared({"source": "EXISTING", "projectName": "existing-repo"}, project=self.existing())["git"]
+        self.assertEqual(git["source"], "EXISTING")
+        self.assertEqual(git["projectPath"], "default/Existing-Repo")
+        self.assertEqual(git["projectName"], "Existing-Repo")
+        self.assertEqual(git["ref"], "develop")
+        self.assertEqual(git["projectId"], 42)
+        self.assertFalse(git["createIfMissing"])
+        self.assertFalse(git["createGroupIfMissing"])
+        self.assertEqual(git["repositoryUrl"], "https://git.example.com/default/Existing-Repo.git")
+
+    def test_git_accepts_only_source_and_project_name(self):
+        from pydantic import ValidationError
+        for extra in ({"ref": "feature-x"}, {"directory": "src"}):
+            with self.assertRaises(ValidationError, msg=str(extra)):
+                Create(**test_notebook.body({"source": "EXISTING", "projectName": "existing-repo", **extra}))
+        git = self.prepared({"source": "EXISTING", "projectName": "existing-repo"}, project=self.existing())["git"]
+        self.assertEqual((git["directory"], git["ref"]), ("project", "develop"))
+
+    def test_existing_repository_checks(self):
+        cases = [(None, 404, "GIT_REPOSITORY_NOT_FOUND"),
+                 (self.existing(archived=True), 400, "GIT_REPOSITORY_NOT_ALLOWED"),
+                 (self.existing(default_branch=None), 409, "GIT_REPOSITORY_EMPTY")]
+        for project, status, code in cases:
+            with self.assertRaises(HTTPException) as caught:
+                self.prepared({"source": "EXISTING", "projectName": "existing-repo"}, project=project)
+            self.assertEqual((caught.exception.status_code, caught.exception.detail), (status, code))
+
+    def test_repository_lookup_uses_managed_group_and_gitlab_errors_are_503(self):
+        gl = Mock()
+        with patch("app.notebook.repositories.GitLabClient", return_value=gl):
+            gl.find_project.return_value = None
+            prepare(self.request(), [{"value": "allowed-image", "ide": "jupyter"}])
+            gl.find_project.assert_called_once_with("default/training")
+            gl.find_project.side_effect = GitLabError("GITLAB_CONNECTION_FAILED")
+            with self.assertRaises(HTTPException) as caught:
+                prepare(self.request(), [{"value": "allowed-image", "ide": "jupyter"}])
+        self.assertEqual((caught.exception.status_code, caught.exception.detail), (503, "GITLAB_UNAVAILABLE"))
+
+    def test_provision_fills_default_branch_when_ref_omitted(self):
+        row, client, api = self.row(), Mock(), self.provision_api()
+        row.spec["git"].pop("ref")
+        api.ensure_project.return_value = {"id": 7, "default_branch": "develop"}
+        client.read_secret.return_value = self.secret(row)
+        provision(row, client, api)
+        self.assertEqual(row.spec["git"]["ref"], "develop")
+
+    def test_provision_stops_when_selected_project_was_replaced(self):
+        row, client, api = self.row(), Mock(), self.provision_api()
+        row.spec["git"]["projectId"] = 99   # 선택 당시 ID와 현재 경로의 프로젝트 ID가 다름
+        with self.assertRaises(GitLabError) as caught:
+            provision(row, client, api)
+        self.assertEqual(caught.exception.code, "GITLAB_PROJECT_PATH_MISMATCH")
+        api.project_token.assert_not_called()
 
     def test_non_default_group_is_not_auto_created(self):
         with patch.object(config, "GITLAB_NAMESPACE_PATH", "team/a"):

@@ -4,7 +4,7 @@ from sqlalchemy import select
 from app.core.config import config
 from app.core.db.session import session_factory
 from app.notebook.model import Notebook
-from app.notebook.schema import Create, Preview, Delete, Launch, NotebookDetail, NotebookError, NotebookVolumeSummary
+from app.notebook.schema import Create, Preview, Delete, Launch, NotebookDetail, NotebookError, NotebookRepositorySummary, NotebookVolumeSummary
 from app.notebook.service import action, create, get_notebook, read, prepare
 from app.notebook.catalog import images
 from app.notebook.client import manifest
@@ -33,6 +33,14 @@ def volume_list(workspace_id: str | None = Query(default=None, alias="workspaceI
         return list_volumes(db, workspace)
 
 
+@notebook_router.get("/notebook-repositories", response_model=list[NotebookRepositorySummary], summary="Notebook에 연결할 GitLab 저장소 목록 조회",
+    description="관리 GitLab 그룹(GITLAB_NAMESPACE_PATH) 바로 아래의 보관되지 않은 저장소를 이름순으로 반환합니다(하위 그룹 제외). 저장소 1개에는 삭제되지 않은 Notebook 1개만 연결할 수 있어서, 이미 연결된 저장소는 available=false와 notebookId를 함께 반환합니다. 커밋이 없는 빈 저장소도 available=false입니다. available=true인 항목의 projectName을 생성 요청의 git(source=EXISTING)에 넣으세요. 조회는 저장소를 예약하지 않으며 생성 시 다시 검증합니다. search는 GitLab 프로젝트 이름·경로 검색어입니다.")
+def repository_list(search: str | None = Query(default=None, min_length=1, max_length=100)):
+    from app.notebook.repositories import list_repositories
+    with session_factory() as db:
+        return list_repositories(db, search)
+
+
 @notebook_router.post("/notebooks/preview", summary="Notebook 생성 스펙 미리보기",
     description="이미지·자원·볼륨 및 PVC 충돌을 검증하고 Git 초기화를 제외한 Notebook manifest를 반환합니다. git 입력은 검증하지 않으며 manifest에도 반영하지 않습니다. Git 형식·서버 설정 검증은 실제 생성 API에서 수행합니다. 실제 리소스나 DB 레코드는 생성하지 않습니다. 반환 ID는 미리보기용입니다. 1차년도에는 workspaceId를 생략하세요.")
 def preview(body: Preview):
@@ -57,7 +65,7 @@ def listing(workspace_id: str | None = Query(default=None, alias="workspaceId", 
 
 @notebook_router.post("/notebooks", status_code=201, response_model=NotebookDetail, response_model_exclude_unset=True,
     summary="Notebook 생성 요청",
-    description="등록 이미지, CPU·메모리·GPU, Workspace/Data PVC 및 선택적 Git 설정으로 Notebook 생성을 요청합니다. DB에 요청을 저장한 뒤 201을 반환하며 실제 Kubeflow 리소스·PVC·GitLab 연결은 비동기로 처리됩니다. 201은 실행 준비 완료를 뜻하지 않습니다. 응답 notebookId로 상세를 조회하여 state=RUNNING, operationStatus=NONE을 확인하세요. 실패 원인은 reasonCode로 확인합니다. GitLab 신규 저장소 생성은 서버의 GitLab 토큰 정책 설정이 필요합니다. 1차년도에는 workspaceId를 생략하세요.")
+    description="등록 이미지, CPU·메모리·GPU, Workspace/Data PVC와 GitLab 저장소(필수)로 Notebook 생성을 요청합니다. 저장소는 volumes와 같은 방식으로 git.source=NEW(새 저장소 생성, 같은 이름이 있으면 409 GIT_REPOSITORY_ALREADY_EXISTS) 또는 git.source=EXISTING(GET /api/notebook-repositories에서 고른 projectName, 없으면 404)으로 지정하며, 생성된 Notebook에는 해당 저장소가 clone되고 push 인증이 연결됩니다. 저장소 1개에는 삭제되지 않은 Notebook 1개만 연결할 수 있어 이미 연결된 저장소면 409 GIT_REPOSITORY_IN_USE입니다. DB에 요청을 저장한 뒤 201을 반환하며 실제 Kubeflow 리소스·PVC·GitLab 연결은 비동기로 처리됩니다. 201은 실행 준비 완료를 뜻하지 않습니다. 응답 notebookId로 상세를 조회하여 state=RUNNING, operationStatus=NONE을 확인하세요. 실패 원인은 reasonCode로 확인합니다. GitLab 토큰 정책(GITLAB_NOTEBOOK_TOKEN_*) 설정이 필요합니다. 1차년도에는 workspaceId를 생략하세요.")
 def creation(body: Create):
     return create(body)
 

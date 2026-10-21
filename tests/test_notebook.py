@@ -1,7 +1,7 @@
 import os
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from notebook_test_bootstrap import configure
 
 configure()
@@ -16,11 +16,19 @@ from app.notebook.client import manifest
 from app.notebook.service import reconcile
 
 
-def spec():
-    return Create(displayName="test", image="allowed-image", volumes=[
+def body(git=None):
+    """생성 요청 본문 (Create 입력 그대로)"""
+    return {"displayName": "test", "image": "allowed-image", "volumes": [
         {"kind": "WORKSPACE", "name": "code", "mountPath": "/home/jovyan"},
         {"kind": "DATA", "name": "data", "mountPath": "/data"}],
-        git={"repositoryUrl": "https://git.example.com/group/project.git"}).model_dump(exclude_none=True)
+        "git": {"source": "NEW", "projectName": "project"} if git is None else git}
+
+
+def spec():
+    """prepare를 거친 저장 spec 형태 (manifest·reconcile 테스트용)"""
+    s = Create(**body()).model_dump(exclude_none=True)
+    s["git"].update(projectPath="default/project", repositoryUrl="https://git.example.com/default/project.git", ref="main", directory="project")
+    return s
 
 
 def row(desired):
@@ -99,8 +107,10 @@ class NotebookTests(unittest.TestCase):
         client.get_notebook.return_value = None
         client.list_notebook_pods.return_value = []
         client.delete_pvc.return_value = True
-        reconcile(r, client)
+        with patch("app.notebook.gitlab.cleanup") as cleanup:
+            reconcile(r, client)
         client.delete_pvc.assert_called_once_with("test", "data")
+        cleanup.assert_called_once_with(r, client)   # PVC 정리 후 GitLab 토큰·Secret 정리
         self.assertEqual(r.state, "DELETED")
 
     def test_worker_runs_sync_until_stopped(self):
@@ -139,7 +149,9 @@ class NotebookTests(unittest.TestCase):
         r.operation = "STARTING"
         client = Mock()
         client.get_notebook.return_value = None
-        reconcile(r, client)
+        with patch("app.notebook.gitlab.provision") as provision:
+            reconcile(r, client)
+        provision.assert_called_once_with(r, client)   # CR 생성 전에 GitLab 준비
         self.assertEqual(client.create_notebook.call_args.args[2]["volumes"][0]["name"], "code")
 
 
