@@ -107,7 +107,7 @@ def force_delete(notebook_id: NotebookId):
 
 
 @notebook_router.post("/notebooks/{notebook_id}/launch", summary="실행 중인 Notebook IDE 접속 URL 조회",
-    description='본문의 ide에 해당 Notebook의 개발환경 종류(jupyter/vscode/rstudio)를 전달합니다. RUNNING 상태이고 진행 중인 작업이 없는 경우 서버가 구성한 HTTP/HTTPS 직접 URL과 로그인 후 이동할 loginUrl을 반환합니다. 화면의 연결 버튼은 loginUrl을 사용하세요. Notebook을 시작하는 API가 아닙니다. 준비되지 않았으면 409, ide가 다르면 400, Gateway 설정이 없으면 503입니다. 실제 URL 접근 인증은 Gateway에서 적용되어야 합니다.')
+    description='본문의 ide에 해당 Notebook의 개발환경 종류(jupyter/vscode/rstudio)를 전달합니다. RUNNING 상태이고 진행 중인 작업이 없는 경우 서버가 구성한 HTTP/HTTPS 직접 URL과 로그인 후 이동할 loginUrl을 반환합니다. jupyter는 git clone 디렉터리(Workspace의 project)를 파일 탐색기 시작 위치로 엽니다. 화면의 연결 버튼은 loginUrl을 사용하세요. Notebook을 시작하는 API가 아닙니다. 준비되지 않았으면 409, ide가 다르면 400, Gateway 설정이 없으면 503입니다. 실제 URL 접근 인증은 Gateway에서 적용되어야 합니다.')
 def launch(notebook_id: NotebookId, body: Launch):
     with session_factory() as db:
         row = get_notebook(db, notebook_id)

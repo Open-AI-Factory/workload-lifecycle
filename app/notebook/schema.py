@@ -121,7 +121,7 @@ class GitDetail(BaseModel):
 
 class NotebookAccess(BaseModel):
     ready: bool = Field(description="실행·Service 엔드포인트·라우팅이 준비되었는지 여부.")
-    url: str | None = Field(default=None, description="로그인 세션이 있는 브라우저용 Notebook 직접 URL. 준비되지 않으면 null.")
+    url: str | None = Field(default=None, description="로그인 세션이 있는 브라우저용 Notebook 직접 URL. jupyter는 git clone 디렉터리(예: /lab/tree/project)에서 열립니다. 준비되지 않으면 null.")
     loginUrl: str | None = Field(default=None, description="화면 연결 버튼에서 열 URL. Kubeflow 로그인 후 Notebook으로 이동합니다.")
     authenticationRequired: bool = Field(default=True, description="Gateway 로그인과 Profile 접근권한이 필요합니다.")
     reasonCode: str | None = Field(default=None, description="오류·불가 사유 코드. 정상 상태에서는 null.")
