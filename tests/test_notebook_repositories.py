@@ -168,6 +168,38 @@ class GitLabClientListTests(unittest.TestCase):
         api.request = Mock(side_effect=results)
         return api
 
+    def statuses(self, *codes):
+        calls = []
+        def fake(method, url, **kw):
+            calls.append((method, url.split("/api/v4")[1], kw.get("json")))
+            return S(status_code=codes[len(calls) - 1])
+        return calls, patch("app.gitlab.client.requests.request", side_effect=fake)
+
+    def test_allow_developer_push_before_gitlab_default_protection(self):
+        # GitLab 기본 보호가 아직 안 걸린 경우: 우리 규칙을 먼저 걸면 이후 기본 보호는 건너뜀
+        calls, fake = self.statuses(201)
+        with fake:
+            self.api([]).allow_developer_push(7, "main")
+        self.assertEqual(calls, [("POST", "/projects/7/protected_branches",
+                                  {"name": "main", "push_access_level": 30, "merge_access_level": 30, "allow_force_push": False})])
+
+    def test_allow_developer_push_replaces_existing_protection(self):
+        calls, fake = self.statuses(409, 204, 201)   # 이미 기본 보호됨 → 삭제 후 다시 생성
+        with fake:
+            self.api([]).allow_developer_push(7, "release/1.0")
+        self.assertEqual([(m, p) for m, p, _ in calls], [
+            ("POST", "/projects/7/protected_branches"),
+            ("DELETE", "/projects/7/protected_branches/release%2F1.0"),
+            ("POST", "/projects/7/protected_branches")])
+
+    def test_allow_developer_push_failures(self):
+        for codes in [(403,), (409, 403), (409, 204, 409, 204, 409, 204)]:
+            calls, fake = self.statuses(*codes)
+            with fake, self.assertRaises(GitLabError) as caught:
+                self.api([]).allow_developer_push(7, "main")
+            self.assertEqual(caught.exception.code, "GITLAB_BRANCH_PROTECT_FAILED")
+            self.assertEqual(len(calls), len(codes))
+
     def test_paginates_direct_projects_and_excludes_archived(self):
         api = self.api([[project(i, f"default/p{i}") for i in range(100)], [project(100, "default/last")]])
         self.assertEqual(len(api.list_group_projects("default")), 101)
@@ -192,6 +224,17 @@ class GitLabClientListTests(unittest.TestCase):
     def test_invalid_response_rejected(self):
         with self.assertRaises(GitLabError):
             self.api([{"message": "x"}]).list_group_projects("default")
+
+    def test_redirected_old_path_is_missing(self):
+        # 이름 변경·삭제 예약된 프로젝트의 옛 경로는 GitLab이 301로 /projects/<id>로 보냄
+        api = object.__new__(GitLabClient)
+        api.base = "https://git.example.com"
+        with patch("app.gitlab.client.requests.request", return_value=S(status_code=301)) as request:
+            self.assertIsNone(api.find_project("default/notebook-test-001"))
+        self.assertFalse(request.call_args.kwargs["allow_redirects"])
+        with patch("app.gitlab.client.requests.request", return_value=S(status_code=301)), \
+                self.assertRaises(GitLabError):
+            api.request("GET", "/projects/1")   # missing=False면 기존처럼 실패
 
     def test_find_project_by_path(self):
         api = self.api([None])

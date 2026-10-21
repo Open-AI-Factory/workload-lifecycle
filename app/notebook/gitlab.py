@@ -44,6 +44,8 @@ def provision(row, client, gitlab=None):
         raise GitLabError("GITLAB_PROJECT_PATH_MISMATCH")
     if not git.get("ref"):
         git = {**git, "ref": project.get("default_branch") or "main"}
+    if git.get("createIfMissing"):
+        api.allow_developer_push(project["id"], git["ref"])
     secret_name = git["credentialSecret"]
     # read_secret: 없으면 None, 조회 자체가 실패하면 NotebookApiException
     secret = client.read_secret(row.namespace, secret_name)

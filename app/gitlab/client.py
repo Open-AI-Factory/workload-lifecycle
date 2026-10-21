@@ -10,7 +10,8 @@ class GitLabError(Exception):
              "GITLAB_NAMESPACE_NOT_CONFIGURED", "GITLAB_NAMESPACE_MISMATCH", "GITLAB_PROJECT_NOT_FOUND",
              "GITLAB_PROJECT_CREATE_FAILED", "GITLAB_PROJECT_PATH_MISMATCH", "GITLAB_CLONE_URL_MISMATCH",
              "GITLAB_TOKEN_POLICY_NOT_CONFIGURED", "GITLAB_TOKEN_LIST_INVALID",
-             "GITLAB_TOKEN_CREATE_FAILED", "GITLAB_TOKEN_REVOKE_FAILED", "GITLAB_PROJECT_LIST_INVALID"}
+             "GITLAB_TOKEN_CREATE_FAILED", "GITLAB_TOKEN_REVOKE_FAILED", "GITLAB_PROJECT_LIST_INVALID",
+             "GITLAB_BRANCH_PROTECT_FAILED"}
 
     def __init__(self, code):
         self.code = code if code in self.CODES else "GITLAB_REQUEST_FAILED"
@@ -38,7 +39,7 @@ class GitLabClient:
                 headers={"PRIVATE-TOKEN": config.GITLAB_API_TOKEN.get_secret_value()},
                 json=body, timeout=20, verify=False,
                 allow_redirects=False)
-            if missing and response.status_code == 404:
+            if missing and (response.status_code == 404 or 300 <= response.status_code < 400):
                 return None
             if not 200 <= response.status_code < 300:
                 raise GitLabError("GITLAB_REQUEST_FAILED")
@@ -139,6 +140,33 @@ class GitLabClient:
             self.revoke_named_tokens(project_id, name)
             raise
         return token
+
+    def _status(self, method, path, body=None):
+        """응답 상태 코드만 필요한 호출 (본문은 읽거나 기록하지 않음)"""
+        try:
+            return requests.request(method, self.base + "/api/v4" + path,
+                headers={"PRIVATE-TOKEN": config.GITLAB_API_TOKEN.get_secret_value()},
+                json=body, timeout=20, verify=False, allow_redirects=False).status_code
+        except requests.RequestException:
+            raise GitLabError("GITLAB_CONNECTION_FAILED") from None
+
+    def allow_developer_push(self, project_id, branch, attempts=3):
+        """브랜치를 'Developer push·merge 허용, force push 금지' 보호 규칙으로 맞춘다 (재시도해도 안전).
+        GitLab은 새 저장소의 기본 브랜치 보호(Maintainer만 push)를 첫 커밋 뒤 Sidekiq에서 비동기로 거는데,
+        이미 보호된 브랜치는 건너뛴다. 보호 해제(DELETE)는 그 전에 실행되면 효과가 없으므로,
+        우리 규칙을 먼저 걸거나 이미 걸린 기본 보호를 지우고 다시 건다."""
+        path = f"/projects/{int(project_id)}/protected_branches"
+        body = {"name": branch, "push_access_level": 30, "merge_access_level": 30, "allow_force_push": False}
+        for _ in range(attempts):
+            status = self._status("POST", path, body)
+            if status in {200, 201}:
+                return
+            if status != 409:
+                raise GitLabError("GITLAB_BRANCH_PROTECT_FAILED")
+            # 409: 이미 보호됨 (GitLab 기본 보호 또는 이전 시도) → 지우고 다시 건다
+            if self._status("DELETE", f"{path}/{quote(branch, safe='')}") not in {204, 200, 404}:
+                raise GitLabError("GITLAB_BRANCH_PROTECT_FAILED")
+        raise GitLabError("GITLAB_BRANCH_PROTECT_FAILED")
 
     def revoke(self, project_id, token_id):
         try:

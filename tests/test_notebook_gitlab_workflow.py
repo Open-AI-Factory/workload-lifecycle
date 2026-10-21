@@ -169,6 +169,32 @@ class GitLabWorkflowTests(unittest.TestCase):
         provision(row, client, api)
         self.assertEqual(row.spec["git"]["ref"], "develop")
 
+    def test_new_repository_allows_developer_push_before_token(self):
+        row, client, api = self.row(), Mock(), self.provision_api()   # row: createIfMissing=True (NEW)
+        row.spec["git"].pop("ref")
+        api.ensure_project.return_value = {"id": 7, "default_branch": "main"}
+        client.read_secret.return_value = None
+        events = []
+        api.allow_developer_push.side_effect = lambda *a: events.append(("protect",) + a)
+        api.project_token.side_effect = lambda *a, **kw: events.append(("token",)) or {"id": 9, "token": "t", "expires_at": "2099-01-01"}
+        provision(row, client, api)
+        self.assertEqual(events, [("protect", 7, "main"), ("token",)])
+
+    def test_existing_repository_protection_is_untouched(self):
+        row, client, api = self.row(), Mock(), self.provision_api()
+        row.spec["git"].update(createIfMissing=False, createGroupIfMissing=False)
+        client.read_secret.return_value = self.secret(row)
+        provision(row, client, api)
+        api.allow_developer_push.assert_not_called()
+
+    def test_protect_failure_stops_before_token_creation(self):
+        row, client, api = self.row(), Mock(), self.provision_api()
+        api.allow_developer_push.side_effect = GitLabError("GITLAB_BRANCH_PROTECT_FAILED")
+        with self.assertRaises(GitLabError) as caught:
+            provision(row, client, api)
+        self.assertEqual(caught.exception.code, "GITLAB_BRANCH_PROTECT_FAILED")
+        api.project_token.assert_not_called()
+
     def test_provision_stops_when_selected_project_was_replaced(self):
         row, client, api = self.row(), Mock(), self.provision_api()
         row.spec["git"]["projectId"] = 99   # 선택 당시 ID와 현재 경로의 프로젝트 ID가 다름
