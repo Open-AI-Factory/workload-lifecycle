@@ -5,7 +5,8 @@ from unittest.mock import Mock, patch
 from kubernetes.client.exceptions import ApiException
 from kubernetes.config.config_exception import ConfigException
 from app.core.config import config
-from app.notebook.client import NotebookClient, STOP
+from app.notebook.client import NotebookClient
+from app.notebook.cr import STOP, NotebookCR
 from app.notebook.client_exception import NotebookApiException, NotebookConnectException
 
 
@@ -75,6 +76,23 @@ class ErrorWrappingTests(unittest.TestCase):
         self.assertFalse(client.is_route_ready("ns", "nb"))
 
 
+class NotebookCRTests(unittest.TestCase):
+    def test_get_returns_wrapped_cr_or_none(self):
+        client = make_client()
+        client._custom.get_namespaced_custom_object.return_value = {"metadata": {"annotations": {STOP: "now"}}}
+        cr = client.get_notebook_cr("ns", "nb")
+        self.assertIsInstance(cr, NotebookCR)
+        self.assertTrue(cr.is_stopped)
+        client._custom.get_namespaced_custom_object.side_effect = ApiException(status=404)
+        self.assertIsNone(client.get_notebook_cr("ns", "nb"))
+
+    def test_state_properties(self):
+        self.assertFalse(NotebookCR({}).is_stopped)
+        self.assertFalse(NotebookCR({"metadata": {"annotations": None}}).is_deleting)
+        self.assertTrue(NotebookCR({"metadata": {"deletionTimestamp": "2026-10-22T00:00:00Z"}}).is_deleting)
+        self.assertEqual(NotebookCR({"metadata": {"annotations": {"a": "b"}}}).annotations, {"a": "b"})
+
+
 class NotebookCommandTests(unittest.TestCase):
     """명령 메서드는 반환값이 없고 멱등이다 (이미 있음 409·이미 없음 404는 성공으로 봄)"""
     def setUp(self):
@@ -117,8 +135,8 @@ class NotebookCommandTests(unittest.TestCase):
             self.client.delete_pvc("ns", "code")
 
     def test_stop_and_start_toggle_annotation(self):
-        self.client.stop_notebook("ns", "nb")
-        self.client.start_notebook("ns", "nb")
+        self.client.set_stop_annotation("ns", "nb")
+        self.client.clear_stop_annotation("ns", "nb")
         stop_body, start_body = [c.args[-1] for c in self.client._custom.patch_namespaced_custom_object.call_args_list]
         self.assertTrue(stop_body["metadata"]["annotations"][STOP])
         self.assertIsNone(start_body["metadata"]["annotations"][STOP])

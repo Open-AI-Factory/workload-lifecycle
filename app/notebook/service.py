@@ -7,7 +7,8 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from app.core.config import config
 from app.core.db.session import session_factory
-from app.notebook.client import STOP, NotebookClient
+from app.notebook.client import NotebookClient
+from app.notebook.cr import NotebookCR
 from app.notebook.model import Notebook
 from app.notebook.workspace import workspace_resolver
 from app.notebook.repositories import check_repository, ensure_repository_free, lock_repository, managed_group_path
@@ -141,20 +142,15 @@ def action(name, desired, policies=None, force=False):
         return read(row)
 
 
-def _stopped(cr) -> bool:
-    """Notebook CR에 중지 annotation이 붙어 있는지"""
-    return STOP in ((cr.get("metadata") or {}).get("annotations") or {})
-
-
-def _deleting(cr) -> bool:
-    """Notebook CR 삭제가 이미 진행 중인지 (deletionTimestamp)"""
-    return bool((cr.get("metadata") or {}).get("deletionTimestamp"))
+def _needs_stop(cr: NotebookCR | None) -> bool:
+    """CR이 있고 아직 중지 annotation이 없음"""
+    return cr is not None and not cr.is_stopped
 
 
 def reconcile(row, client):
     """DB의 목표 상태(desired_state)를 향해 Kubernetes 상태를 한 걸음 진행한다.
     한 번에 한 단계만 요청하고 return하며, 결과는 다음 주기(sync_once)에 다시 조회해서 확인한다."""
-    cr = client.get_notebook_cr(row.namespace, row.id)   # Notebook CR(dict) 또는 None
+    cr = client.get_notebook_cr(row.namespace, row.id)   # NotebookCR 또는 None
     if row.desired_state == NotebookDesiredState.DELETED:
         _reconcile_delete(row, client, cr)
     elif row.desired_state == NotebookDesiredState.STOPPED:
@@ -165,25 +161,16 @@ def reconcile(row, client):
         _reconcile_running(row, client, cr)
 
 
-def _reconcile_delete(row, client, cr):
-    """삭제: Pod 종료 → CR 삭제 → PVC 정리 → GitLab 토큰·Secret 정리 → DELETED"""
-    ns, name = row.namespace, row.id
-    if cr and not _stopped(cr):
-        client.stop_notebook(ns, name)            # Pod 정상 종료 시작 (notebook-controller가 replicas=0)
-    pods = client.list_notebook_pods(ns, name)
-    if row.operation == NotebookOperation.FORCE_DELETING:
-        # 강제 삭제: CR 즉시 삭제 + Pod 유예시간 0. PVC 보호 finalizer는 건드리지 않는다
-        if cr and not _deleting(cr):
-            client.delete_notebook_cr(ns, name)
-        client.force_delete_pods(ns, [pod.metadata.name for pod in pods])
-        if cr or pods:
-            return                                # 다음 주기에 사라졌는지 확인
+def _reconcile_delete(row, client, cr: NotebookCR | None):
+    """삭제: CR 정리 → Pod 종료 확인 → PVC 정리 → GitLab 토큰·Secret 정리 → DELETED"""
+    pods = client.list_notebook_pods(row.namespace, row.id)
+    if cr is not None:
+        _remove_notebook_cr(row, client, cr, pods)
+        return                                    # CR이 사라졌는지는 다음 주기에 확인
     if pods:
+        if row.operation == NotebookOperation.FORCE_DELETING:
+            client.force_delete_pods(row.namespace, [pod.metadata.name for pod in pods])
         return                                    # Pod 종료 대기
-    if cr:
-        if not _deleting(cr):
-            client.delete_notebook_cr(ns, name)      # 딸린 StatefulSet·Service·VirtualService도 함께 삭제됨
-        return
     if delete_volumes(row, client):
         return                                    # 삭제 요청한 PVC가 사라질 때까지 대기
     from app.notebook.gitlab import cleanup
@@ -191,12 +178,37 @@ def _reconcile_delete(row, client, cr):
     row.state, row.operation = NotebookState.DELETED, NotebookOperation.NONE
 
 
-def _reconcile_stop(row, client, cr):
+def _remove_notebook_cr(row, client, cr: NotebookCR, pods):
+    """Notebook CR 정리. 강제 삭제는 _force_remove_notebook_cr로 넘기고,
+    일반 삭제는 중지 annotation → Pod 종료 대기 → CR 삭제 (딸린 StatefulSet·Service·VirtualService도 함께 삭제됨)"""
+    ns, name = row.namespace, row.id
+    if row.operation == NotebookOperation.FORCE_DELETING:
+        _force_remove_notebook_cr(client, ns, name, cr, pods)
+        return
+    if cr.is_deleting:
+        return                                    # 이미 삭제 진행 중
+    if not cr.is_stopped:
+        client.set_stop_annotation(ns, name)       # Notebook 중지 → Pod 정상 종료 시작 (notebook-controller가 replicas=0)
+    if pods:
+        return                                    # Pod 종료 대기
+    client.delete_notebook_cr(ns, name)
+
+
+def _force_remove_notebook_cr(client, ns, name, cr: NotebookCR, pods):
+    """Notebook CR 정리 (강제): Pod는 매번 유예시간 0으로 삭제하고, CR은 아직 삭제 요청 전일 때만 삭제.
+    일반 삭제가 멈춘 경우(CR 삭제 중 + Pod Terminating)에도 Pod를 계속 정리한다. PVC 보호 finalizer는 건드리지 않는다"""
+    client.force_delete_pods(ns, [pod.metadata.name for pod in pods])
+    if not cr.is_deleting:
+        client.delete_notebook_cr(ns, name)
+
+
+def _reconcile_stop(row, client, cr: NotebookCR | None):
     """중지: 중지 annotation → Pod 종료 확인 → STOPPED (CR·PVC는 유지)"""
-    if cr and not _stopped(cr):
-        client.stop_notebook(row.namespace, row.id)
-    if not client.list_notebook_pods(row.namespace, row.id):
-        row.state, row.operation = NotebookState.STOPPED, NotebookOperation.NONE
+    if _needs_stop(cr):
+        client.set_stop_annotation(row.namespace, row.id)   # Notebook 중지 → Pod 정상 종료 시작
+    if client.list_notebook_pods(row.namespace, row.id):
+        return                                    # Pod 종료 대기
+    row.state, row.operation = NotebookState.STOPPED, NotebookOperation.NONE
 
 
 def _reconcile_create(row, client):
@@ -212,14 +224,14 @@ def _reconcile_create(row, client):
     client.create_notebook_cr(row.namespace, row.id, row.spec, config.NOTEBOOK_GIT_IMAGE)
 
 
-def _reconcile_running(row, client, cr):
+def _reconcile_running(row, client, cr: NotebookCR):
     """실행·감시: (재시작이면 중지 annotation 제거) → Pod 상태·접속 경로를 관찰해 기록"""
     ns, name = row.namespace, row.id
-    if _stopped(cr):
+    if cr.is_stopped:
         if client.list_notebook_pods(ns, name):
             row.state = NotebookState.PENDING              # 이전 Pod 종료 대기
             return
-        client.start_notebook(ns, name)
+        client.clear_stop_annotation(ns, name)     # Notebook 재시작 → 같은 PVC로 Pod 재기동
     pods = client.list_notebook_pods(ns, name)
     row.conditions = [{"type": c.type, "status": str(c.status).upper(),
                        "reason": c.reason, "message": c.message,

@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from app.notebook.schema import Create, Resources, Git
 from app.notebook.client import manifest
 from app.notebook.service import reconcile
+from app.notebook.cr import NotebookCR
 
 
 def body(git=None):
@@ -64,7 +65,7 @@ class NotebookTests(unittest.TestCase):
     def test_stop_never_deletes_pvc(self):
         r = row("STOPPED")
         client = Mock()
-        client.get_notebook_cr.return_value = {}
+        client.get_notebook_cr.return_value = NotebookCR({})
         client.list_notebook_pods.return_value = []
         reconcile(r, client)
         self.assertEqual(r.state, "STOPPED")
@@ -73,10 +74,10 @@ class NotebookTests(unittest.TestCase):
     def test_delete_waits_for_pods(self):
         r = row("DELETED")
         client = Mock()
-        client.get_notebook_cr.return_value = {"metadata": {}}
+        client.get_notebook_cr.return_value = NotebookCR({"metadata": {}})
         client.list_notebook_pods.return_value = [object()]
         reconcile(r, client)
-        client.stop_notebook.assert_called_once()
+        client.set_stop_annotation.assert_called_once()
         client.delete_notebook_cr.assert_not_called()
         client.delete_pvc.assert_not_called()
 
@@ -84,7 +85,7 @@ class NotebookTests(unittest.TestCase):
         r = row("DELETED")
         r.operation = "FORCE_DELETING"
         client = Mock()
-        client.get_notebook_cr.return_value = {"metadata": {}}
+        client.get_notebook_cr.return_value = NotebookCR({"metadata": {}})
         client.list_notebook_pods.return_value = [SimpleNamespace(metadata=SimpleNamespace(name="nb-test-0"))]
         reconcile(r, client)
         client.delete_notebook_cr.assert_called_once_with("test", "nb-test")
@@ -92,14 +93,14 @@ class NotebookTests(unittest.TestCase):
         client.delete_pvc.assert_not_called()
 
     def test_stopped_cr_is_restarted_when_pods_gone(self):
-        from app.notebook.client import STOP
+        from app.notebook.cr import STOP
         r = row("RUNNING")
         r.operation = "STARTING"
         client = Mock()
-        client.get_notebook_cr.return_value = {"metadata": {"annotations": {STOP: "now"}}}
+        client.get_notebook_cr.return_value = NotebookCR({"metadata": {"annotations": {STOP: "now"}}})
         client.list_notebook_pods.return_value = []
         reconcile(r, client)
-        client.start_notebook.assert_called_once_with("test", "nb-test")
+        client.clear_stop_annotation.assert_called_once_with("test", "nb-test")
 
     def test_delete_only_selected_volume(self):
         r = row("DELETED")
@@ -124,30 +125,63 @@ class NotebookTests(unittest.TestCase):
         r = row("DELETED")
         r.operation = "FORCE_DELETING"
         client = Mock()
-        client.get_notebook_cr.return_value = {"metadata": {}}
+        client.get_notebook_cr.return_value = NotebookCR({"metadata": {}})
         client.list_notebook_pods.return_value = []
         reconcile(r, client)
         client.delete_notebook_cr.assert_called_once_with("test", "nb-test")
         client.read_pvc.assert_not_called()          # CR이 사라진 걸 확인하기 전엔 PVC로 넘어가지 않음
 
     def test_stop_annotation_is_not_rewritten_every_cycle(self):
-        from app.notebook.client import STOP
+        from app.notebook.cr import STOP
         for desired in ("STOPPED", "DELETED"):
             r = row(desired)
             client = Mock()
-            client.get_notebook_cr.return_value = {"metadata": {"annotations": {STOP: "earlier"}}}
+            client.get_notebook_cr.return_value = NotebookCR({"metadata": {"annotations": {STOP: "earlier"}}})
             client.list_notebook_pods.return_value = [object()]
             reconcile(r, client)
-            client.stop_notebook.assert_not_called()
+            client.set_stop_annotation.assert_not_called()
 
     def test_deleting_cr_is_not_deleted_again(self):
         r = row("DELETED")
         client = Mock()
-        client.get_notebook_cr.return_value = {"metadata": {"deletionTimestamp": "2026-10-22T00:00:00Z"}}
+        client.get_notebook_cr.return_value = NotebookCR({"metadata": {"deletionTimestamp": "2026-10-22T00:00:00Z"}})
         client.list_notebook_pods.return_value = []
         reconcile(r, client)
         client.delete_notebook_cr.assert_not_called()
         client.read_pvc.assert_not_called()
+
+    def test_normal_delete_stops_then_deletes_cr_when_no_pods(self):
+        r = row("DELETED")
+        client = Mock()
+        client.get_notebook_cr.return_value = NotebookCR({"metadata": {}})
+        client.list_notebook_pods.return_value = []
+        reconcile(r, client)
+        client.set_stop_annotation.assert_called_once_with("test", "nb-test")
+        client.delete_notebook_cr.assert_called_once_with("test", "nb-test")
+        client.read_pvc.assert_not_called()          # CR이 사라진 걸 확인한 다음 주기에 PVC 정리
+
+    def test_force_delete_skips_stop_annotation(self):
+        r = row("DELETED")
+        r.operation = "FORCE_DELETING"
+        client = Mock()
+        client.get_notebook_cr.return_value = NotebookCR({"metadata": {}})
+        client.list_notebook_pods.return_value = []
+        reconcile(r, client)
+        client.set_stop_annotation.assert_not_called()     # 곧바로 CR을 지우므로 중지 annotation은 의미 없음
+        client.delete_notebook_cr.assert_called_once()
+
+    def test_force_delete_keeps_killing_pods_while_cr_terminates(self):
+        pods = [SimpleNamespace(metadata=SimpleNamespace(name="nb-test-0"))]
+        for cr in (NotebookCR({"metadata": {"deletionTimestamp": "2026-10-22T00:00:00Z"}}), None):
+            r = row("DELETED")
+            r.operation = "FORCE_DELETING"
+            client = Mock()
+            client.get_notebook_cr.return_value = cr
+            client.list_notebook_pods.return_value = pods
+            reconcile(r, client)
+            client.force_delete_pods.assert_called_once_with("test", ["nb-test-0"])
+            client.delete_notebook_cr.assert_not_called()
+            client.read_pvc.assert_not_called()
 
     def test_worker_runs_sync_until_stopped(self):
         from unittest.mock import patch

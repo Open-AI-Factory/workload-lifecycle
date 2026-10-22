@@ -19,12 +19,12 @@ from kubernetes.config.config_exception import ConfigException
 
 from app.core.config import config
 from app.notebook.client_exception import NotebookApiException, NotebookConnectException
+from app.notebook.cr import STOP, NotebookCR
 from app.notebook.enums import Ide, VolumeKind
 
 
 logger = logging.getLogger(__name__)
 
-STOP = "kubeflow-resource-stopped"
 _NOTEBOOK = ("kubeflow.org", "v1", "notebooks")
 _VIRTUAL_SERVICE = ("networking.istio.io", "v1beta1", "virtualservices")
 _TIMEOUT = 10
@@ -167,9 +167,10 @@ class NotebookClient:
     # ───────── Notebook CR ─────────
 
     @_wrap_notebook_error
-    def get_notebook_cr(self, ns: str, name: str) -> dict | None:
+    def get_notebook_cr(self, ns: str, name: str) -> NotebookCR | None:
         """Notebook CR 조회. 없으면 None"""
-        return _or_none(self._custom.get_namespaced_custom_object, *_NOTEBOOK[:2], ns, _NOTEBOOK[2], name)
+        raw = _or_none(self._custom.get_namespaced_custom_object, *_NOTEBOOK[:2], ns, _NOTEBOOK[2], name)
+        return None if raw is None else NotebookCR(raw)
 
 
     @_wrap_notebook_error
@@ -180,14 +181,17 @@ class NotebookClient:
 
 
     @_wrap_notebook_error
-    def stop_notebook(self, ns: str, name: str) -> None:
-        """중지 annotation 추가 (Pod 종료)"""
+    def set_stop_annotation(self, ns: str, name: str) -> None:
+        """[Notebook 중지] Notebook CR에 중지 annotation(kubeflow-resource-stopped=현재 시각)을 붙인다.
+        Pod를 직접 끄지 않는다. annotation을 본 notebook-controller가 StatefulSet replicas를 0으로 줄여
+        Pod가 정상 종료된다 (CR·Service·PVC는 유지). kubectl annotate notebook <name> kubeflow-resource-stopped=<시각>과 같음"""
         self._patch_stop(ns, name, datetime.now(timezone.utc).isoformat())
 
 
     @_wrap_notebook_error
-    def start_notebook(self, ns: str, name: str) -> None:
-        """중지 annotation 제거 (Pod 재기동)"""
+    def clear_stop_annotation(self, ns: str, name: str) -> None:
+        """[Notebook 재시작] Notebook CR의 중지 annotation을 지운다 (merge patch에 null).
+        annotation이 사라지면 notebook-controller가 replicas를 1로 돌려 같은 PVC로 Pod를 다시 띄운다"""
         self._patch_stop(ns, name, None)
 
 

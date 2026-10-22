@@ -7,6 +7,7 @@ from app.core.config import config
 from app.notebook.workspace import WorkspaceResolver
 from app.notebook.service import prepare, get_notebook
 from app.notebook.schema import Create
+from app.notebook.cr import NotebookCR
 from app.endpoint.notebook import listing
 
 
@@ -104,11 +105,11 @@ class WorkspaceTests(unittest.TestCase):
         row = test_notebook.row("STOPPED")
         row.namespace = "old-ns"
         client = Mock()
-        client.get_notebook_cr.return_value = {"metadata": {}}
+        client.get_notebook_cr.return_value = NotebookCR({"metadata": {}})
         client.list_notebook_pods.return_value = []
         from app.notebook.service import reconcile
         reconcile(row, client)
-        client.stop_notebook.assert_called_once_with("old-ns", row.id)
+        client.set_stop_annotation.assert_called_once_with("old-ns", row.id)
 
 
 if __name__ == "__main__":
