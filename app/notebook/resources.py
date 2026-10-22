@@ -4,6 +4,7 @@ NotebookClient는 Kubernetes 호출만 하고, 어떤 PVC를 만들고 써도 �
 규칙 위반은 NotebookOperationError(code)로 알리며 code가 그대로 reasonCode가 된다.
 """
 from app.notebook.errors import NotebookOperationError
+from app.notebook.enums import ResourceSource, VolumePolicy
 
 
 def _labels(obj) -> dict:
@@ -37,7 +38,7 @@ def ensure_volumes(row, client) -> None:
     for volume in row.spec["volumes"]:
         pvc = client.read_pvc(row.namespace, volume["name"])
         if pvc is None:
-            if volume["source"] != "NEW":
+            if volume["source"] != ResourceSource.NEW:
                 raise NotebookOperationError("PVC_NOT_FOUND")
             client.create_pvc(row.namespace, pvc_manifest(row, volume))
             continue
@@ -45,16 +46,16 @@ def ensure_volumes(row, client) -> None:
             raise NotebookOperationError("PVC_TERMINATING")
         owner = _labels(pvc).get("wlm-notebook")
         # NEW: 같은 이름의 PVC가 이 Notebook 것(이전 주기에 만든 것)이 아니면 충돌
-        if volume["source"] == "NEW" and owner != row.id:
+        if volume["source"] == ResourceSource.NEW and owner != row.id:
             raise NotebookOperationError("PVC_ALREADY_EXISTS")
         # EXISTING: WLM이 만든(wlm-notebook 라벨) PVC만 재사용
-        if volume["source"] == "EXISTING" and not owner:
+        if volume["source"] == ResourceSource.EXISTING and not owner:
             raise NotebookOperationError("PVC_ACCESS_DENIED")
 
 
 def volumes_to_delete(row) -> list[str]:
     """삭제 정책이 DELETE인 PVC 이름 (미지정은 보존)"""
-    return [v["name"] for v in row.spec["volumes"] if row.policies.get(v["name"], "RETAIN") == "DELETE"]
+    return [v["name"] for v in row.spec["volumes"] if row.policies.get(v["name"], VolumePolicy.RETAIN) == VolumePolicy.DELETE]
 
 
 def delete_volumes(row, client) -> list[str]:

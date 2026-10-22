@@ -10,6 +10,7 @@ from sqlalchemy import select, text
 from app.core.config import config
 from app.gitlab.client import GitLabClient, GitLabError
 from app.notebook.model import Notebook
+from app.notebook.enums import NotebookState, ResourceSource
 
 
 def managed_group_path() -> str:
@@ -29,7 +30,7 @@ def linked_notebooks(db) -> dict:
     """삭제되지 않은 Notebook이 연결된 저장소 → Notebook ID.
     키: ("path", 소문자 경로) / ("id", GitLab 프로젝트 ID). 이름이 바뀐 저장소도 ID로 찾는다."""
     links = {}
-    for row in db.scalars(select(Notebook).where(Notebook.state != "DELETED")).all():
+    for row in db.scalars(select(Notebook).where(Notebook.state != NotebookState.DELETED)).all():
         git = (row.spec or {}).get("git") or {}
         if git.get("projectPath"):
             links[("path", _key(git["projectPath"]))] = row.id
@@ -70,7 +71,7 @@ def check_repository(source: str, project_name: str, group_path: str, gitlab=Non
         project = (gitlab or GitLabClient()).find_project(f"{group_path}/{project_name}")
     except GitLabError:
         raise HTTPException(503, "GITLAB_UNAVAILABLE") from None
-    if source == "NEW":
+    if source == ResourceSource.NEW:
         if project is not None:
             raise HTTPException(409, "GIT_REPOSITORY_ALREADY_EXISTS")
         return None

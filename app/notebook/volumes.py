@@ -3,6 +3,7 @@ from sqlalchemy import select
 from app.notebook.model import Notebook
 from app.notebook.client import NotebookClient
 from app.core.config import config
+from app.notebook.enums import NotebookState, ResourceSource
 
 
 def list_volumes(db, workspace, client=None):
@@ -19,7 +20,7 @@ def list_volumes(db, workspace, client=None):
     # 1-2. PVC 이름별 정보 정리
     my_pvc_names = set()      # 원본 visible_names : 이 워크스페이스 Notebook이 썼던 PVC
     other_pvc_names = set()   # 원본 foreign_names : 다른 워크스페이스 Notebook이 썼던 PVC
-    pvc_kind = {}             # 원본 kinds         : {PVC이름: "WORKSPACE" 또는 "DATA"}
+    pvc_kind = {}             # 원본 kinds         : {PVC이름: VolumeKind 값}
     pvc_assigned_to = {}      # 원본 assignments   : {PVC이름: [이 PVC를 쓰는, 삭제 안 된 Notebook ID들]}
 
     for row in rows:
@@ -30,7 +31,7 @@ def list_volumes(db, workspace, client=None):
                 pvc_kind[name] = volume["kind"]
             else:
                 other_pvc_names.add(name)
-            if row.state != "DELETED":           # 삭제된 Notebook은 PVC를 점유하지 않은 것으로 봄
+            if row.state != NotebookState.DELETED:           # 삭제된 Notebook은 PVC를 점유하지 않은 것으로 봄
                 if name not in pvc_assigned_to:
                     pvc_assigned_to[name] = []
                 pvc_assigned_to[name].append(row.id)   # 워크스페이스 구분 없이 전부 기록
@@ -104,7 +105,7 @@ def list_volumes(db, workspace, client=None):
 def validate_volumes(db, namespace, spec, client=None):
     """Read-only preflight, shared by preview and locked creation."""
     names = {v["name"] for v in spec["volumes"]}
-    rows = db.scalars(select(Notebook).where(Notebook.namespace == namespace, Notebook.state != "DELETED")).all()
+    rows = db.scalars(select(Notebook).where(Notebook.namespace == namespace, Notebook.state != NotebookState.DELETED)).all()
     if any(names.intersection(v["name"] for v in row.spec["volumes"]) for row in rows):
         raise HTTPException(409, "PVC_ALREADY_ASSIGNED")
     try:
@@ -114,12 +115,12 @@ def validate_volumes(db, namespace, spec, client=None):
         for volume in spec["volumes"]:
             pvc = client.read_pvc(namespace, volume["name"])   # 없으면 None
             if pvc is None:
-                if volume["source"] == "EXISTING":
+                if volume["source"] == ResourceSource.EXISTING:
                     raise HTTPException(404, "PVC_NOT_FOUND")
                 continue
             if pvc.metadata.deletion_timestamp:
                 raise HTTPException(409, "PVC_TERMINATING")
-            if volume["source"] == "NEW":
+            if volume["source"] == ResourceSource.NEW:
                 raise HTTPException(409, "PVC_ALREADY_EXISTS")
             # EXISTING은 WLM이 만든(wlm-notebook 라벨) PVC만 재사용 가능
             if not (pvc.metadata.labels or {}).get("wlm-notebook"):

@@ -19,6 +19,7 @@ from kubernetes.config.config_exception import ConfigException
 
 from app.core.config import config
 from app.notebook.client_exception import NotebookApiException, NotebookConnectException
+from app.notebook.enums import Ide, VolumeKind
 
 
 logger = logging.getLogger(__name__)
@@ -84,7 +85,7 @@ def manifest(name, namespace, spec, git_image):
         mounts.append({"name": "shm", "mountPath": "/dev/shm"})
     git = spec.get("git")
     if git:
-        workspace = next(v for v in spec["volumes"] if v["kind"] == "WORKSPACE")
+        workspace = next(v for v in spec["volumes"] if v["kind"] == VolumeKind.WORKSPACE)
         # Clone into a temporary directory then rename. Restart preserves existing work.
         script = '''set -eu
 target="/workspace/$GIT_DIRECTORY"
@@ -135,9 +136,9 @@ fi
                                   "volumeMounts": git_mounts,
                                   "securityContext": {"runAsUser": 1000, "runAsGroup": 100, "allowPrivilegeEscalation": False}}]
     annotations = {}
-    if spec["ide"] in {"vscode", "rstudio"}:
+    if spec["ide"] in {Ide.VSCODE, Ide.RSTUDIO}:
         annotations["notebooks.kubeflow.org/http-rewrite-uri"] = "/"
-    if spec["ide"] == "rstudio":
+    if spec["ide"] == Ide.RSTUDIO:
         import json
         annotations["notebooks.kubeflow.org/http-headers-request-set"] = json.dumps({"X-RStudio-Root-Path": f"/notebook/{namespace}/{name}/"})
     return {"apiVersion": "kubeflow.org/v1", "kind": "Notebook",
