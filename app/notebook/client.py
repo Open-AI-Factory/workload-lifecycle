@@ -1,4 +1,14 @@
-"""Kubeflow v1 Notebook adapter; PVCs intentionally have no Notebook ownerReference."""
+"""Kubeflow v1 Notebook adapter; PVCs intentionally have no Notebook ownerReference.
+
+규칙
+- 이 클래스는 Kubernetes 호출만 한다. 재사용 가능 여부·라벨·사용 중 같은 판단은 app/notebook/resources.py에서 한다.
+- 조회(get_/read_/list_)는 값을 돌려준다. 단건 조회는 없으면 None.
+- 명령(create_/delete_/stop_/start_)은 반환값이 없고 멱등이다. 이미 있으면(409)·이미 없으면(404) 조용히 넘어간다.
+  결과(사라졌는지 등)는 호출한 쪽이 다음 주기에 조회로 확인한다.
+- Kubernetes 오류는 NotebookApiException/NotebookConnectException으로 바꾼다(응답 본문은 노출하지 않음).
+  예외: is_route_ready는 준비 여부 판정용이라 실패를 False로 돌려주고 원인(상태 코드)만 로그에 남긴다.
+"""
+import logging
 from datetime import datetime, timezone
 from functools import wraps
 from typing import Callable
@@ -10,6 +20,8 @@ from kubernetes.config.config_exception import ConfigException
 from app.core.config import config
 from app.notebook.client_exception import NotebookApiException, NotebookConnectException
 
+
+logger = logging.getLogger(__name__)
 
 STOP = "kubeflow-resource-stopped"
 _NOTEBOOK = ("kubeflow.org", "v1", "notebooks")
@@ -40,6 +52,15 @@ def _or_none(call, *args, **kwargs):
         if e.status == 404:
             return None
         raise
+
+
+def _ignore_conflict(call, *args, **kwargs):
+    """409(이미 있음)는 성공으로 본다. 생성 명령을 재시도해도 안전하게 한다."""
+    try:
+        call(*args, **kwargs)
+    except ApiException as e:
+        if e.status != 409:
+            raise
 
 
 def manifest(name, namespace, spec, git_image):
@@ -145,43 +166,16 @@ class NotebookClient:
     # ───────── Notebook CR ─────────
 
     @_wrap_notebook_error
-    def get_notebook(self, ns: str, name: str) -> dict | None:
+    def get_notebook_cr(self, ns: str, name: str) -> dict | None:
         """Notebook CR 조회. 없으면 None"""
         return _or_none(self._custom.get_namespaced_custom_object, *_NOTEBOOK[:2], ns, _NOTEBOOK[2], name)
 
 
     @_wrap_notebook_error
-    def create_notebook(self, ns: str, name: str, spec: dict, git_image: str) -> None:
-        """Git Secret·PVC를 확인/생성한 뒤 Notebook CR 생성. 이미 있으면 아무것도 하지 않음"""
-        if self.get_notebook(ns, name):
-            return
-        secret_name = (spec.get("git") or {}).get("credentialSecret")
-        if secret_name:
-            secret = _or_none(self._core.read_namespaced_secret, secret_name, ns)
-            if secret is None or (secret.metadata.labels or {}).get("wlm-notebook") != name:
-                raise ValueError("GIT_CREDENTIAL_ACCESS_DENIED")
-            if "askpass" not in (secret.data or {}):
-                raise ValueError("GIT_CREDENTIAL_INVALID")
-        for v in spec["volumes"]:
-            pvc = _or_none(self._core.read_namespaced_persistent_volume_claim, v["name"], ns)
-            if pvc is None:
-                if v["source"] != "NEW":
-                    raise ValueError("PVC_NOT_FOUND")
-                body = {"apiVersion": "v1", "kind": "PersistentVolumeClaim",
-                        "metadata": {"name": v["name"], "labels": {"wlm-notebook": name}},
-                        "spec": {"accessModes": [v["accessMode"]], "resources": {"requests": {"storage": f'{v["sizeGi"]}Gi'}}}}
-                if v.get("storageClass"):
-                    body["spec"]["storageClassName"] = v["storageClass"]
-                self._core.create_namespaced_persistent_volume_claim(ns, body)
-                continue
-            if pvc.metadata.deletion_timestamp:
-                raise ValueError("PVC_TERMINATING")
-            if v["source"] == "NEW" and (pvc.metadata.labels or {}).get("wlm-notebook") != name:
-                raise ValueError("PVC_ALREADY_EXISTS")
-            # EXISTING은 WLM이 만든(wlm-notebook 라벨) PVC만 재사용한다.
-            if v["source"] == "EXISTING" and not (pvc.metadata.labels or {}).get("wlm-notebook"):
-                raise ValueError("PVC_ACCESS_DENIED")
-        self._custom.create_namespaced_custom_object(*_NOTEBOOK[:2], ns, _NOTEBOOK[2], manifest(name, ns, spec, git_image))
+    def create_notebook_cr(self, ns: str, name: str, spec: dict, git_image: str) -> None:
+        """Notebook CR 생성. 이미 있으면 무시. PVC·Git Secret 준비는 호출 전에 끝나 있어야 한다"""
+        _ignore_conflict(self._custom.create_namespaced_custom_object, *_NOTEBOOK[:2], ns, _NOTEBOOK[2],
+                         manifest(name, ns, spec, git_image))
 
 
     @_wrap_notebook_error
@@ -202,7 +196,7 @@ class NotebookClient:
 
 
     @_wrap_notebook_error
-    def delete_notebook(self, ns: str, name: str) -> None:
+    def delete_notebook_cr(self, ns: str, name: str) -> None:
         """Notebook CR 삭제. 이미 없으면 무시"""
         _or_none(self._custom.delete_namespaced_custom_object, *_NOTEBOOK[:2], ns, _NOTEBOOK[2], name,
                  body=k8s_client.V1DeleteOptions(propagation_policy="Foreground"))
@@ -216,25 +210,35 @@ class NotebookClient:
 
     @_wrap_notebook_error
     def force_delete_pods(self, ns: str, pod_names: list[str]) -> None:
-        """Pod 종료 유예시간 0으로 삭제 (강제 삭제 전용)"""
+        """Pod 종료 유예시간 0으로 삭제 (강제 삭제 전용). 이미 없으면 무시"""
         for pod_name in pod_names:
-            self._core.delete_namespaced_pod(pod_name, ns, body=k8s_client.V1DeleteOptions(grace_period_seconds=0))
+            _or_none(self._core.delete_namespaced_pod, pod_name, ns,
+                     body=k8s_client.V1DeleteOptions(grace_period_seconds=0))
 
 
     def is_route_ready(self, ns: str, name: str) -> bool:
-        """Service 엔드포인트와 Istio VirtualService 라우팅 준비 여부. 조회 실패는 준비 안 됨으로 본다"""
+        """Service 엔드포인트와 Istio VirtualService 라우팅 준비 여부.
+        판정용이라 조회 실패도 False(준비 안 됨)로 돌려주되, 어느 단계에서 왜 실패했는지 로그에 남긴다
+        (예: 403이면 WLM ServiceAccount 권한 부족 → notebook-role 적용 필요)"""
+        step = "service"
         try:
             self._core.read_namespaced_service(name, ns, _request_timeout=_TIMEOUT)
+            step = "endpointslice"
             slices = self._discovery.list_namespaced_endpoint_slice(ns,
                 label_selector="kubernetes.io/service-name=" + name, _request_timeout=_TIMEOUT).items
             if not any(e.conditions and e.conditions.ready for s in slices for e in s.endpoints or []):
                 return False
+            step = "virtualservice"
             vs = self._custom.get_namespaced_custom_object(*_VIRTUAL_SERVICE[:2], ns, _VIRTUAL_SERVICE[2],
                 f"notebook-{ns}-{name}", _request_timeout=_TIMEOUT)
             path = f"/notebook/{ns}/{name}/"
             return bool(vs.get("spec", {}).get("gateways")) and any(
                 m.get("uri", {}).get("prefix") == path for h in vs.get("spec", {}).get("http", []) for m in h.get("match", []))
-        except Exception:
+        except ApiException as e:
+            logger.warning("notebook route check failed: %s/%s step=%s status=%s", ns, name, step, e.status)
+            return False
+        except Exception as e:
+            logger.warning("notebook route check failed: %s/%s step=%s error=%s", ns, name, step, type(e).__name__)
             return False
 
 
@@ -256,10 +260,6 @@ class NotebookClient:
     @_wrap_notebook_error
     def mounted_pvc_names(self, ns: str) -> set[str]:
         """namespace의 Pod가 지금 마운트하고 있는 PVC 이름들 (WLM 외 Pod 포함)"""
-        return self._mounted_pvc_names(ns)
-
-
-    def _mounted_pvc_names(self, ns):
         names = set()
         for pod in self._core.list_namespaced_pod(ns, _request_timeout=_TIMEOUT).items:
             for v in pod.spec.volumes or []:
@@ -269,19 +269,15 @@ class NotebookClient:
 
 
     @_wrap_notebook_error
-    def delete_pvc(self, ns: str, name: str) -> bool:
-        """WLM 관리 PVC 삭제 요청. 이미 없으면 True, 삭제를 요청했으면 False(다음 주기에 사라졌는지 확인)"""
-        pvc = _or_none(self._core.read_namespaced_persistent_volume_claim, name, ns)
-        if pvc is None:
-            return True
-        if not (pvc.metadata.labels or {}).get("wlm-notebook"):
-            raise ValueError("PVC_ACCESS_DENIED")
-        # Do not delete a shared PVC mounted by any other pod.
-        if name in self._mounted_pvc_names(ns):
-            raise ValueError("PVC_IN_USE")
-        if _or_none(self._core.delete_namespaced_persistent_volume_claim, name, ns) is None:
-            return True
-        return False
+    def create_pvc(self, ns: str, body: dict) -> None:
+        """PVC 생성. 이미 있으면 무시"""
+        _ignore_conflict(self._core.create_namespaced_persistent_volume_claim, ns, body)
+
+
+    @_wrap_notebook_error
+    def delete_pvc(self, ns: str, name: str) -> None:
+        """PVC 삭제 요청. 이미 없으면 무시. 보호 finalizer 때문에 바로 사라지지 않을 수 있다(조회로 확인)"""
+        _or_none(self._core.delete_namespaced_persistent_volume_claim, name, ns)
 
 
     # ───────── Secret ─────────
@@ -294,18 +290,21 @@ class NotebookClient:
 
     @_wrap_notebook_error
     def create_secret(self, ns: str, body: dict) -> None:
+        """Secret 생성. 이미 있으면 409 그대로 오류 (토큰 값이 다른 Secret을 덮지 않기 위해 호출 쪽에서 판단)"""
         self._core.create_namespaced_secret(ns, body)
 
 
     @_wrap_notebook_error
     def delete_secret(self, ns: str, name: str) -> None:
-        self._core.delete_namespaced_secret(name, ns)
+        """Secret 삭제. 이미 없으면 무시"""
+        _or_none(self._core.delete_namespaced_secret, name, ns)
 
 
     # ───────── ConfigMap ─────────
 
     @_wrap_notebook_error
     def read_config_map(self, ns: str, name: str):
+        """ConfigMap 조회 (이미지 카탈로그용). 없으면 오류"""
         return self._core.read_namespaced_config_map(name, ns)
 
 

@@ -12,6 +12,8 @@ from app.notebook.model import Notebook
 from app.notebook.workspace import workspace_resolver
 from app.notebook.repositories import check_repository, ensure_repository_free, lock_repository, managed_group_path
 from app.gitlab.client import GitLabError, token_policy
+from app.notebook.errors import NotebookOperationError
+from app.notebook.resources import check_git_secret, delete_volumes, ensure_volumes
 
 logger = logging.getLogger(__name__)
 
@@ -138,49 +140,83 @@ def action(name, desired, policies=None, force=False):
         return read(row)
 
 
+def _stopped(cr) -> bool:
+    """Notebook CR에 중지 annotation이 붙어 있는지"""
+    return STOP in ((cr.get("metadata") or {}).get("annotations") or {})
+
+
+def _deleting(cr) -> bool:
+    """Notebook CR 삭제가 이미 진행 중인지 (deletionTimestamp)"""
+    return bool((cr.get("metadata") or {}).get("deletionTimestamp"))
+
+
 def reconcile(row, client):
-    spec = row.spec
-    ns, name = row.namespace, row.id
-    cr = client.get_notebook(ns, name)
+    """DB의 목표 상태(desired_state)를 향해 Kubernetes 상태를 한 걸음 진행한다.
+    한 번에 한 단계만 요청하고 return하며, 결과는 다음 주기(sync_once)에 다시 조회해서 확인한다."""
+    cr = client.get_notebook_cr(row.namespace, row.id)   # Notebook CR(dict) 또는 None
     if row.desired_state == "DELETED":
-        if cr:
-            client.stop_notebook(ns, name)
-        pods = client.list_notebook_pods(ns, name)
-        if row.operation == "FORCE_DELETING":
-            client.delete_notebook(ns, name)
-            # Force only shortens pod grace period. Storage finalizers remain intact.
-            client.force_delete_pods(ns, [pod.metadata.name for pod in pods])
-        if pods:
-            return
-        if cr:
-            client.delete_notebook(ns, name)
-            return
-        done = True
-        for v in spec["volumes"]:
-            if row.policies.get(v["name"], "RETAIN") == "DELETE":
-                done = client.delete_pvc(ns, v["name"]) and done
-        if done:
-            from app.notebook.gitlab import cleanup
-            cleanup(row, client)
-            row.state, row.operation = "DELETED", "NONE"
+        _reconcile_delete(row, client, cr)
+    elif row.desired_state == "STOPPED":
+        _reconcile_stop(row, client, cr)
+    elif cr is None:
+        _reconcile_create(row, client)
+    else:
+        _reconcile_running(row, client, cr)
+
+
+def _reconcile_delete(row, client, cr):
+    """삭제: Pod 종료 → CR 삭제 → PVC 정리 → GitLab 토큰·Secret 정리 → DELETED"""
+    ns, name = row.namespace, row.id
+    if cr and not _stopped(cr):
+        client.stop_notebook(ns, name)            # Pod 정상 종료 시작 (notebook-controller가 replicas=0)
+    pods = client.list_notebook_pods(ns, name)
+    if row.operation == "FORCE_DELETING":
+        # 강제 삭제: CR 즉시 삭제 + Pod 유예시간 0. PVC 보호 finalizer는 건드리지 않는다
+        if cr and not _deleting(cr):
+            client.delete_notebook_cr(ns, name)
+        client.force_delete_pods(ns, [pod.metadata.name for pod in pods])
+        if cr or pods:
+            return                                # 다음 주기에 사라졌는지 확인
+    if pods:
+        return                                    # Pod 종료 대기
+    if cr:
+        if not _deleting(cr):
+            client.delete_notebook_cr(ns, name)      # 딸린 StatefulSet·Service·VirtualService도 함께 삭제됨
         return
-    if row.desired_state == "STOPPED":
-        if cr:
-            client.stop_notebook(ns, name)
-        if not client.list_notebook_pods(ns, name):
-            row.state, row.operation = "STOPPED", "NONE"
+    if delete_volumes(row, client):
+        return                                    # 삭제 요청한 PVC가 사라질 때까지 대기
+    from app.notebook.gitlab import cleanup
+    cleanup(row, client)
+    row.state, row.operation = "DELETED", "NONE"
+
+
+def _reconcile_stop(row, client, cr):
+    """중지: 중지 annotation → Pod 종료 확인 → STOPPED (CR·PVC는 유지)"""
+    if cr and not _stopped(cr):
+        client.stop_notebook(row.namespace, row.id)
+    if not client.list_notebook_pods(row.namespace, row.id):
+        row.state, row.operation = "STOPPED", "NONE"
+
+
+def _reconcile_create(row, client):
+    """생성: GitLab 연결 → Git Secret 확인 → PVC 준비 → Notebook CR 생성"""
+    if row.operation == "NONE":
+        # 정상 실행 중이던 Notebook의 CR이 사라짐 (Kubeflow 화면 등에서 직접 삭제)
+        row.state, row.operation, row.error = "FAILED", "FAILED", "NOTEBOOK_RESOURCE_MISSING"
         return
-    if not cr:
-        if row.operation == "NONE":
-            row.state, row.operation, row.error = "FAILED", "FAILED", "NOTEBOOK_RESOURCE_MISSING"
-            return
-        from app.notebook.gitlab import provision
-        provision(row, client)
-        client.create_notebook(ns, name, row.spec, config.NOTEBOOK_GIT_IMAGE)
-        return
-    if STOP in cr.get("metadata", {}).get("annotations", {}):
+    from app.notebook.gitlab import provision
+    provision(row, client)                        # GitLab 저장소·브랜치 보호·토큰·Secret
+    check_git_secret(row, client)
+    ensure_volumes(row, client)
+    client.create_notebook_cr(row.namespace, row.id, row.spec, config.NOTEBOOK_GIT_IMAGE)
+
+
+def _reconcile_running(row, client, cr):
+    """실행·감시: (재시작이면 중지 annotation 제거) → Pod 상태·접속 경로를 관찰해 기록"""
+    ns, name = row.namespace, row.id
+    if _stopped(cr):
         if client.list_notebook_pods(ns, name):
-            row.state = "PENDING"
+            row.state = "PENDING"                 # 이전 Pod 종료 대기
             return
         client.start_notebook(ns, name)
     pods = client.list_notebook_pods(ns, name)
@@ -208,10 +244,11 @@ def sync_once(client):
                 if row.operation != "NONE" and (datetime.now(timezone.utc) - row.operation_started_at).total_seconds() > config.NOTEBOOK_OPERATION_TIMEOUT:
                     row.operation = "DELETE_FAILED" if row.desired_state == "DELETED" else "FAILED"
                     row.error = "OPERATION_TIMEOUT"
-            except GitLabError as error:
+            except (GitLabError, NotebookOperationError) as error:
+                # 원인 코드를 그대로 reasonCode로 남긴다 (예: GITLAB_PROJECT_CREATE_FAILED, PVC_IN_USE)
                 row.operation = "DELETE_FAILED" if row.desired_state == "DELETED" else "FAILED"
                 row.error = error.code
-                logger.warning("Notebook GitLab operation failed: %s", row.id)
+                logger.warning("Notebook operation failed: %s %s", row.id, error.code)
             except Exception:
                 # Do not persist upstream exception bodies containing credentials or manifests.
                 row.operation = "DELETE_FAILED" if row.desired_state == "DELETED" else "FAILED"

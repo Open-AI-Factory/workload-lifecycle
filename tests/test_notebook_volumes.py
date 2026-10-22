@@ -55,4 +55,4 @@ class VolumePreflightTests(unittest.TestCase):
         validate_volumes(self.db, "test", self.spec, self.client)
         self.db.add.assert_not_called()
         self.db.commit.assert_not_called()
-        self.client.create_notebook.assert_not_called()
+        self.client.create_notebook_cr.assert_not_called()

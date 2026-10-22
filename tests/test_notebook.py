@@ -64,7 +64,7 @@ class NotebookTests(unittest.TestCase):
     def test_stop_never_deletes_pvc(self):
         r = row("STOPPED")
         client = Mock()
-        client.get_notebook.return_value = {}
+        client.get_notebook_cr.return_value = {}
         client.list_notebook_pods.return_value = []
         reconcile(r, client)
         self.assertEqual(r.state, "STOPPED")
@@ -73,21 +73,21 @@ class NotebookTests(unittest.TestCase):
     def test_delete_waits_for_pods(self):
         r = row("DELETED")
         client = Mock()
-        client.get_notebook.return_value = {"metadata": {}}
+        client.get_notebook_cr.return_value = {"metadata": {}}
         client.list_notebook_pods.return_value = [object()]
         reconcile(r, client)
         client.stop_notebook.assert_called_once()
-        client.delete_notebook.assert_not_called()
+        client.delete_notebook_cr.assert_not_called()
         client.delete_pvc.assert_not_called()
 
     def test_force_delete_shortens_pod_grace_only(self):
         r = row("DELETED")
         r.operation = "FORCE_DELETING"
         client = Mock()
-        client.get_notebook.return_value = {"metadata": {}}
+        client.get_notebook_cr.return_value = {"metadata": {}}
         client.list_notebook_pods.return_value = [SimpleNamespace(metadata=SimpleNamespace(name="nb-test-0"))]
         reconcile(r, client)
-        client.delete_notebook.assert_called_once_with("test", "nb-test")
+        client.delete_notebook_cr.assert_called_once_with("test", "nb-test")
         client.force_delete_pods.assert_called_once_with("test", ["nb-test-0"])
         client.delete_pvc.assert_not_called()
 
@@ -96,7 +96,7 @@ class NotebookTests(unittest.TestCase):
         r = row("RUNNING")
         r.operation = "STARTING"
         client = Mock()
-        client.get_notebook.return_value = {"metadata": {"annotations": {STOP: "now"}}}
+        client.get_notebook_cr.return_value = {"metadata": {"annotations": {STOP: "now"}}}
         client.list_notebook_pods.return_value = []
         reconcile(r, client)
         client.start_notebook.assert_called_once_with("test", "nb-test")
@@ -104,14 +104,50 @@ class NotebookTests(unittest.TestCase):
     def test_delete_only_selected_volume(self):
         r = row("DELETED")
         client = Mock()
-        client.get_notebook.return_value = None
+        client.get_notebook_cr.return_value = None
         client.list_notebook_pods.return_value = []
-        client.delete_pvc.return_value = True
+        client.mounted_pvc_names.return_value = set()
+        pvc = SimpleNamespace(metadata=SimpleNamespace(labels={"wlm-notebook": "nb-test"}, deletion_timestamp=None))
+        client.read_pvc.side_effect = lambda ns, name: pvc if name == "data" else None
         with patch("app.notebook.gitlab.cleanup") as cleanup:
-            reconcile(r, client)
-        client.delete_pvc.assert_called_once_with("test", "data")
+            reconcile(r, client)                       # 1주기: 삭제 요청만 하고 대기
+            client.delete_pvc.assert_called_once_with("test", "data")
+            cleanup.assert_not_called()
+            self.assertEqual(r.state, "RUNNING")
+            client.read_pvc.side_effect = lambda ns, name: None
+            reconcile(r, client)                       # 2주기: PVC가 사라졌으면 마무리
+        client.delete_pvc.assert_called_once()
         cleanup.assert_called_once_with(r, client)   # PVC 정리 후 GitLab 토큰·Secret 정리
         self.assertEqual(r.state, "DELETED")
+
+    def test_force_delete_without_pods_deletes_cr_once(self):
+        r = row("DELETED")
+        r.operation = "FORCE_DELETING"
+        client = Mock()
+        client.get_notebook_cr.return_value = {"metadata": {}}
+        client.list_notebook_pods.return_value = []
+        reconcile(r, client)
+        client.delete_notebook_cr.assert_called_once_with("test", "nb-test")
+        client.read_pvc.assert_not_called()          # CR이 사라진 걸 확인하기 전엔 PVC로 넘어가지 않음
+
+    def test_stop_annotation_is_not_rewritten_every_cycle(self):
+        from app.notebook.client import STOP
+        for desired in ("STOPPED", "DELETED"):
+            r = row(desired)
+            client = Mock()
+            client.get_notebook_cr.return_value = {"metadata": {"annotations": {STOP: "earlier"}}}
+            client.list_notebook_pods.return_value = [object()]
+            reconcile(r, client)
+            client.stop_notebook.assert_not_called()
+
+    def test_deleting_cr_is_not_deleted_again(self):
+        r = row("DELETED")
+        client = Mock()
+        client.get_notebook_cr.return_value = {"metadata": {"deletionTimestamp": "2026-10-22T00:00:00Z"}}
+        client.list_notebook_pods.return_value = []
+        reconcile(r, client)
+        client.delete_notebook_cr.assert_not_called()
+        client.read_pvc.assert_not_called()
 
     def test_worker_runs_sync_until_stopped(self):
         from unittest.mock import patch
@@ -148,11 +184,16 @@ class NotebookTests(unittest.TestCase):
         r = row("RUNNING")
         r.operation = "STARTING"
         client = Mock()
-        client.get_notebook.return_value = None
-        with patch("app.notebook.gitlab.provision") as provision:
+        client.get_notebook_cr.return_value = None
+        events = []
+        with patch("app.notebook.gitlab.provision", side_effect=lambda *a: events.append("git")) as provision, \
+                patch("app.notebook.service.check_git_secret", side_effect=lambda *a: events.append("secret")), \
+                patch("app.notebook.service.ensure_volumes", side_effect=lambda *a: events.append("pvc")):
+            client.create_notebook_cr.side_effect = lambda *a: events.append("cr")
             reconcile(r, client)
         provision.assert_called_once_with(r, client)   # CR 생성 전에 GitLab 준비
-        self.assertEqual(client.create_notebook.call_args.args[2]["volumes"][0]["name"], "code")
+        self.assertEqual(events, ["git", "secret", "pvc", "cr"])
+        self.assertEqual(client.create_notebook_cr.call_args.args[2]["volumes"][0]["name"], "code")
 
 
 if __name__ == "__main__":

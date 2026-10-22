@@ -51,7 +51,7 @@ class ErrorWrappingTests(unittest.TestCase):
         client._custom.get_namespaced_custom_object.side_effect = ApiException(status=404)
         self.assertIsNone(client.read_secret("ns", "s"))
         self.assertIsNone(client.read_pvc("ns", "p"))
-        self.assertIsNone(client.get_notebook("ns", "nb"))
+        self.assertIsNone(client.get_notebook_cr("ns", "nb"))
 
     def test_other_status_wrapped_without_upstream_body(self):
         client = make_client()
@@ -75,48 +75,46 @@ class ErrorWrappingTests(unittest.TestCase):
         self.assertFalse(client.is_route_ready("ns", "nb"))
 
 
-class NotebookResourceTests(unittest.TestCase):
+class NotebookCommandTests(unittest.TestCase):
+    """명령 메서드는 반환값이 없고 멱등이다 (이미 있음 409·이미 없음 404는 성공으로 봄)"""
     def setUp(self):
         self.client = make_client()
-        self.client._custom.get_namespaced_custom_object.side_effect = ApiException(status=404)
-        self.client._core.read_namespaced_persistent_volume_claim.side_effect = ApiException(status=404)
         self.spec = test_notebook.spec()
         self.spec.pop("git")
-        for v in self.spec["volumes"]:
-            v.update(source="NEW", accessMode="ReadWriteOnce", sizeGi=10)
 
-    def test_existing_cr_is_noop(self):
-        self.client._custom.get_namespaced_custom_object.side_effect = None
-        self.client._custom.get_namespaced_custom_object.return_value = {"metadata": {}}
-        self.client.create_notebook("ns", "nb", self.spec, "git")
-        self.client._custom.create_namespaced_custom_object.assert_not_called()
-
-    def test_new_pvcs_created_with_managed_label_then_cr(self):
-        self.client.create_notebook("ns", "nb", self.spec, "git")
-        bodies = [c.args[1] for c in self.client._core.create_namespaced_persistent_volume_claim.call_args_list]
-        self.assertEqual([b["metadata"]["labels"] for b in bodies], [{"wlm-notebook": "nb"}] * 2)
+    def test_create_notebook_only_creates_cr(self):
+        self.assertIsNone(self.client.create_notebook_cr("ns", "nb", self.spec, "git"))
         self.client._custom.create_namespaced_custom_object.assert_called_once()
-
-    def test_existing_unmanaged_pvc_rejected(self):
-        self.spec["volumes"][0]["source"] = "EXISTING"
-        self.client._core.read_namespaced_persistent_volume_claim.side_effect = [pvc(labels={}), ApiException(status=404)]
-        with self.assertRaises(NotebookApiException) as caught:
-            self.client.create_notebook("ns", "nb", self.spec, "git")
-        self.assertEqual(str(caught.exception.__cause__), "PVC_ACCESS_DENIED")
-        self.client._custom.create_namespaced_custom_object.assert_not_called()
-
-    def test_existing_missing_pvc_rejected(self):
-        self.spec["volumes"][0]["source"] = "EXISTING"
+        self.client._core.create_namespaced_persistent_volume_claim.assert_not_called()   # PVC 준비는 resources.py
+        self.client._custom.create_namespaced_custom_object.side_effect = ApiException(status=409)
+        self.client.create_notebook_cr("ns", "nb", self.spec, "git")                         # 이미 있음 → 무시
+        self.client._custom.create_namespaced_custom_object.side_effect = ApiException(status=403)
         with self.assertRaises(NotebookApiException):
-            self.client.create_notebook("ns", "nb", self.spec, "git")
-        self.client._core.create_namespaced_persistent_volume_claim.assert_not_called()
+            self.client.create_notebook_cr("ns", "nb", self.spec, "git")
 
-    def test_secret_of_other_notebook_rejected(self):
-        self.spec["git"] = {"credentialSecret": "nb-git", "repositoryUrl": "https://g/r.git", "ref": "main", "directory": "p"}
-        self.client._core.read_namespaced_secret.return_value = S(metadata=S(labels={"wlm-notebook": "other"}), data={"askpass": "x"})
+    def test_create_pvc_ignores_conflict(self):
+        self.client._core.create_namespaced_persistent_volume_claim.side_effect = ApiException(status=409)
+        self.assertIsNone(self.client.create_pvc("ns", {"metadata": {"name": "code"}}))
+
+    def test_deletes_ignore_missing_and_return_nothing(self):
+        self.client._core.delete_namespaced_persistent_volume_claim.side_effect = ApiException(status=404)
+        self.client._core.delete_namespaced_secret.side_effect = ApiException(status=404)
+        self.client._core.delete_namespaced_pod.side_effect = ApiException(status=404)
+        self.client._custom.delete_namespaced_custom_object.side_effect = ApiException(status=404)
+        self.assertIsNone(self.client.delete_pvc("ns", "code"))
+        self.assertIsNone(self.client.delete_secret("ns", "nb-git"))
+        self.assertIsNone(self.client.force_delete_pods("ns", ["nb-0"]))
+        self.assertIsNone(self.client.delete_notebook_cr("ns", "nb"))
+
+    def test_delete_pvc_requests_deletion(self):
+        self.client.delete_pvc("ns", "code")
+        self.client._core.delete_namespaced_persistent_volume_claim.assert_called_once_with("code", "ns")
+        self.client._core.read_namespaced_persistent_volume_claim.assert_not_called()   # 판단은 호출 쪽
+
+    def test_delete_failure_is_wrapped(self):
+        self.client._core.delete_namespaced_persistent_volume_claim.side_effect = ApiException(status=403)
         with self.assertRaises(NotebookApiException):
-            self.client.create_notebook("ns", "nb", self.spec, "git")
-        self.client._core.create_namespaced_persistent_volume_claim.assert_not_called()
+            self.client.delete_pvc("ns", "code")
 
     def test_stop_and_start_toggle_annotation(self):
         self.client.stop_notebook("ns", "nb")
@@ -125,37 +123,22 @@ class NotebookResourceTests(unittest.TestCase):
         self.assertTrue(stop_body["metadata"]["annotations"][STOP])
         self.assertIsNone(start_body["metadata"]["annotations"][STOP])
 
-    def test_delete_missing_cr_is_ignored(self):
-        self.client._custom.delete_namespaced_custom_object.side_effect = ApiException(status=404)
-        self.client.delete_notebook("ns", "nb")
 
+class RouteCheckTests(unittest.TestCase):
+    def test_permission_error_logged_with_step(self):
+        client = make_client()
+        client._core.read_namespaced_service.return_value = S()
+        client._discovery.list_namespaced_endpoint_slice.side_effect = ApiException(status=403)
+        with self.assertLogs("app.notebook.client", level="WARNING") as logs:
+            self.assertFalse(client.is_route_ready("ns", "nb"))
+        self.assertIn("step=endpointslice status=403", logs.output[0])
 
-class PvcDeleteTests(unittest.TestCase):
-    def setUp(self):
-        self.client = make_client()
-        self.client._core.list_namespaced_pod.return_value.items = []
-
-    def test_missing_pvc_is_done(self):
-        self.client._core.read_namespaced_persistent_volume_claim.side_effect = ApiException(status=404)
-        self.assertTrue(self.client.delete_pvc("ns", "code"))
-
-    def test_unmanaged_pvc_not_deleted(self):
-        self.client._core.read_namespaced_persistent_volume_claim.return_value = pvc(labels={})
-        with self.assertRaises(NotebookApiException):
-            self.client.delete_pvc("ns", "code")
-        self.client._core.delete_namespaced_persistent_volume_claim.assert_not_called()
-
-    def test_mounted_pvc_not_deleted(self):
-        self.client._core.read_namespaced_persistent_volume_claim.return_value = pvc(labels={"wlm-notebook": "nb"})
-        self.client._core.list_namespaced_pod.return_value.items = [S(spec=S(volumes=[S(persistent_volume_claim=S(claim_name="code"))]))]
-        with self.assertRaises(NotebookApiException):
-            self.client.delete_pvc("ns", "code")
-        self.client._core.delete_namespaced_persistent_volume_claim.assert_not_called()
-
-    def test_managed_pvc_delete_requested(self):
-        self.client._core.read_namespaced_persistent_volume_claim.return_value = pvc(labels={"wlm-notebook": "nb"})
-        self.assertFalse(self.client.delete_pvc("ns", "code"))
-        self.client._core.delete_namespaced_persistent_volume_claim.assert_called_once_with("code", "ns")
+    def test_ready_when_endpoint_and_virtual_service_match(self):
+        client = make_client()
+        client._discovery.list_namespaced_endpoint_slice.return_value = S(items=[S(endpoints=[S(conditions=S(ready=True))])])
+        client._custom.get_namespaced_custom_object.return_value = {"spec": {"gateways": ["kubeflow/kubeflow-gateway"],
+            "http": [{"match": [{"uri": {"prefix": "/notebook/ns/nb/"}}]}]}}
+        self.assertTrue(client.is_route_ready("ns", "nb"))
 
 
 if __name__ == "__main__":

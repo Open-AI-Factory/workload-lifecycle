@@ -1,5 +1,6 @@
 from app.core.config import config
 from app.gitlab.client import GitLabClient, GitLabError, token_policy
+from app.notebook.errors import NotebookOperationError
 
 ASKPASS = '''#!/bin/sh
 case "$1" in
@@ -13,17 +14,20 @@ esac
 def validate_secret(secret, row, project_id):
     labels = secret.metadata.labels or {}
     if labels.get("wlm-notebook") != row.id or labels.get("gitlab-project") != str(project_id):
-        raise ValueError("GIT_CREDENTIAL_ACCESS_DENIED")
+        raise NotebookOperationError("GIT_CREDENTIAL_ACCESS_DENIED")
     if not (secret.data or {}).get("token") or not (secret.data or {}).get("askpass"):
-        raise ValueError("GIT_CREDENTIAL_INVALID")
+        raise NotebookOperationError("GIT_CREDENTIAL_INVALID")
     from datetime import date, datetime, timezone
     annotations = secret.metadata.annotations or {}
     token_id = annotations.get("gitlab-token-id", "")
     if not token_id.isdigit() or int(token_id) <= 0:
-        raise ValueError("GIT_CREDENTIAL_INVALID")
-    expiry = annotations.get("gitlab-token-expires-at", "")
-    if not expiry or date.fromisoformat(expiry) <= datetime.now(timezone.utc).date():
-        raise ValueError("GIT_CREDENTIAL_EXPIRED")
+        raise NotebookOperationError("GIT_CREDENTIAL_INVALID")
+    try:
+        expiry = date.fromisoformat(annotations.get("gitlab-token-expires-at", ""))
+    except ValueError:
+        raise NotebookOperationError("GIT_CREDENTIAL_INVALID") from None
+    if expiry <= datetime.now(timezone.utc).date():
+        raise NotebookOperationError("GIT_CREDENTIAL_EXPIRED")
 
 
 def provision(row, client, gitlab=None):
@@ -102,7 +106,7 @@ def cleanup(row, client, gitlab=None):
         return
     labels = secret.metadata.labels or {}
     if labels.get("wlm-notebook") != row.id:
-        raise ValueError("GIT_CREDENTIAL_ACCESS_DENIED")
+        raise NotebookOperationError("GIT_CREDENTIAL_ACCESS_DENIED")
     token_id = (secret.metadata.annotations or {}).get("gitlab-token-id")
     project_id = labels.get("gitlab-project")
     if token_id and project_id:

@@ -104,7 +104,7 @@ class WorkspaceTests(unittest.TestCase):
         row = test_notebook.row("STOPPED")
         row.namespace = "old-ns"
         client = Mock()
-        client.get_notebook.return_value = {"metadata": {}}
+        client.get_notebook_cr.return_value = {"metadata": {}}
         client.list_notebook_pods.return_value = []
         from app.notebook.service import reconcile
         reconcile(row, client)
