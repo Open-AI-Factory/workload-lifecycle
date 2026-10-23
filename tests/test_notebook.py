@@ -13,8 +13,9 @@ os.environ.update(ENV="prod", DB_HOST="localhost", DB_USER_NAME="test", DB_PASSW
 from pydantic import ValidationError
 from app.notebook.schema import Create, Resources, Git
 from app.notebook.client import manifest
-from app.notebook.service import reconcile
+from app.notebook.reconcile import reconcile
 from app.notebook.cr import NotebookCR
+from app.notebook.pods import NotebookPods
 
 
 def body(git=None):
@@ -66,7 +67,7 @@ class NotebookTests(unittest.TestCase):
         r = row("STOPPED")
         client = Mock()
         client.get_notebook_cr.return_value = NotebookCR({})
-        client.list_notebook_pods.return_value = []
+        client.exists_notebook_pods.return_value = False
         reconcile(r, client)
         self.assertEqual(r.state, "STOPPED")
         client.delete_pvc.assert_not_called()
@@ -75,7 +76,7 @@ class NotebookTests(unittest.TestCase):
         r = row("DELETED")
         client = Mock()
         client.get_notebook_cr.return_value = NotebookCR({"metadata": {}})
-        client.list_notebook_pods.return_value = [object()]
+        client.list_notebook_pods.return_value = NotebookPods([object()])
         reconcile(r, client)
         client.set_stop_annotation.assert_called_once()
         client.delete_notebook_cr.assert_not_called()
@@ -86,7 +87,7 @@ class NotebookTests(unittest.TestCase):
         r.operation = "FORCE_DELETING"
         client = Mock()
         client.get_notebook_cr.return_value = NotebookCR({"metadata": {}})
-        client.list_notebook_pods.return_value = [SimpleNamespace(metadata=SimpleNamespace(name="nb-test-0"))]
+        client.list_notebook_pods.return_value = NotebookPods([SimpleNamespace(metadata=SimpleNamespace(name="nb-test-0"))])
         reconcile(r, client)
         client.delete_notebook_cr.assert_called_once_with("test", "nb-test")
         client.force_delete_pods.assert_called_once_with("test", ["nb-test-0"])
@@ -98,19 +99,40 @@ class NotebookTests(unittest.TestCase):
         r.operation = "STARTING"
         client = Mock()
         client.get_notebook_cr.return_value = NotebookCR({"metadata": {"annotations": {STOP: "now"}}})
-        client.list_notebook_pods.return_value = []
+        client.exists_notebook_pods.return_value = False
+        client.list_notebook_pods.return_value = NotebookPods([])
         reconcile(r, client)
         client.clear_stop_annotation.assert_called_once_with("test", "nb-test")
+
+    def test_restart_waits_while_previous_pod_remains(self):
+        from app.notebook.cr import STOP
+        r = row("RUNNING")
+        r.operation = "STARTING"
+        client = Mock()
+        client.get_notebook_cr.return_value = NotebookCR({"metadata": {"annotations": {STOP: "now"}}})
+        client.exists_notebook_pods.return_value = True
+        reconcile(r, client)
+        self.assertEqual(r.state, "PENDING")
+        client.clear_stop_annotation.assert_not_called()
+
+    def test_stop_waits_until_pods_gone(self):
+        r = row("STOPPED")
+        r.state = "RUNNING"
+        client = Mock()
+        client.get_notebook_cr.return_value = NotebookCR({})
+        client.exists_notebook_pods.return_value = True
+        reconcile(r, client)
+        self.assertEqual(r.state, "RUNNING")
 
     def test_delete_only_selected_volume(self):
         r = row("DELETED")
         client = Mock()
         client.get_notebook_cr.return_value = None
-        client.list_notebook_pods.return_value = []
+        client.list_notebook_pods.return_value = NotebookPods([])
         client.mounted_pvc_names.return_value = set()
         pvc = SimpleNamespace(metadata=SimpleNamespace(labels={"wlm-notebook": "nb-test"}, deletion_timestamp=None))
         client.read_pvc.side_effect = lambda ns, name: pvc if name == "data" else None
-        with patch("app.notebook.gitlab.cleanup") as cleanup:
+        with patch("app.notebook.reconcile.cleanup") as cleanup:
             reconcile(r, client)                       # 1주기: 삭제 요청만 하고 대기
             client.delete_pvc.assert_called_once_with("test", "data")
             cleanup.assert_not_called()
@@ -126,7 +148,7 @@ class NotebookTests(unittest.TestCase):
         r.operation = "FORCE_DELETING"
         client = Mock()
         client.get_notebook_cr.return_value = NotebookCR({"metadata": {}})
-        client.list_notebook_pods.return_value = []
+        client.list_notebook_pods.return_value = NotebookPods([])
         reconcile(r, client)
         client.delete_notebook_cr.assert_called_once_with("test", "nb-test")
         client.read_pvc.assert_not_called()          # CR이 사라진 걸 확인하기 전엔 PVC로 넘어가지 않음
@@ -137,7 +159,8 @@ class NotebookTests(unittest.TestCase):
             r = row(desired)
             client = Mock()
             client.get_notebook_cr.return_value = NotebookCR({"metadata": {"annotations": {STOP: "earlier"}}})
-            client.list_notebook_pods.return_value = [object()]
+            client.list_notebook_pods.return_value = NotebookPods([object()])
+            client.exists_notebook_pods.return_value = True
             reconcile(r, client)
             client.set_stop_annotation.assert_not_called()
 
@@ -145,7 +168,7 @@ class NotebookTests(unittest.TestCase):
         r = row("DELETED")
         client = Mock()
         client.get_notebook_cr.return_value = NotebookCR({"metadata": {"deletionTimestamp": "2026-10-22T00:00:00Z"}})
-        client.list_notebook_pods.return_value = []
+        client.list_notebook_pods.return_value = NotebookPods([])
         reconcile(r, client)
         client.delete_notebook_cr.assert_not_called()
         client.read_pvc.assert_not_called()
@@ -154,7 +177,7 @@ class NotebookTests(unittest.TestCase):
         r = row("DELETED")
         client = Mock()
         client.get_notebook_cr.return_value = NotebookCR({"metadata": {}})
-        client.list_notebook_pods.return_value = []
+        client.list_notebook_pods.return_value = NotebookPods([])
         reconcile(r, client)
         client.set_stop_annotation.assert_called_once_with("test", "nb-test")
         client.delete_notebook_cr.assert_called_once_with("test", "nb-test")
@@ -165,7 +188,7 @@ class NotebookTests(unittest.TestCase):
         r.operation = "FORCE_DELETING"
         client = Mock()
         client.get_notebook_cr.return_value = NotebookCR({"metadata": {}})
-        client.list_notebook_pods.return_value = []
+        client.list_notebook_pods.return_value = NotebookPods([])
         reconcile(r, client)
         client.set_stop_annotation.assert_not_called()     # 곧바로 CR을 지우므로 중지 annotation은 의미 없음
         client.delete_notebook_cr.assert_called_once()
@@ -177,18 +200,60 @@ class NotebookTests(unittest.TestCase):
             r.operation = "FORCE_DELETING"
             client = Mock()
             client.get_notebook_cr.return_value = cr
-            client.list_notebook_pods.return_value = pods
+            client.list_notebook_pods.return_value = NotebookPods(pods)
             reconcile(r, client)
             client.force_delete_pods.assert_called_once_with("test", ["nb-test-0"])
             client.delete_notebook_cr.assert_not_called()
             client.read_pvc.assert_not_called()
 
+    def test_running_records_ready_pod_and_route(self):
+        from datetime import datetime, timezone
+        ready = SimpleNamespace(type="Ready", status="True", reason=None, message=None,
+                                last_transition_time=datetime(2026, 10, 22, tzinfo=timezone.utc))
+        pod = SimpleNamespace(metadata=SimpleNamespace(deletion_timestamp=None), status=SimpleNamespace(conditions=[ready]))
+        r = row("RUNNING")
+        r.operation, r.error = "CREATING", "OLD"
+        client = Mock()
+        client.get_notebook_cr.return_value = NotebookCR({"metadata": {}})
+        client.list_notebook_pods.return_value = NotebookPods([pod])
+        client.is_route_ready.return_value = True
+        reconcile(r, client)
+        self.assertEqual((r.state, r.operation, r.error), ("RUNNING", "NONE", None))
+        self.assertTrue(r.spec["accessRoutingReady"])
+        self.assertEqual(r.conditions, [{"type": "Ready", "status": "TRUE", "reason": None, "message": None,
+                                         "lastTransitionTime": "2026-10-22T00:00:00+00:00"}])
+
+    def test_terminating_or_unready_pod_is_pending_without_route_check(self):
+        ready = SimpleNamespace(type="Ready", status="True", reason=None, message=None, last_transition_time=None)
+        not_ready = SimpleNamespace(type="Ready", status="False", reason="ContainersNotReady", message=None, last_transition_time=None)
+        terminating = SimpleNamespace(metadata=SimpleNamespace(deletion_timestamp="now"), status=SimpleNamespace(conditions=[ready]))
+        starting = SimpleNamespace(metadata=SimpleNamespace(deletion_timestamp=None), status=SimpleNamespace(conditions=[not_ready]))
+        r = row("RUNNING")
+        r.operation = "STARTING"
+        client = Mock()
+        client.get_notebook_cr.return_value = NotebookCR({"metadata": {}})
+        client.list_notebook_pods.return_value = NotebookPods([terminating, starting])
+        reconcile(r, client)
+        self.assertEqual((r.state, r.operation), ("PENDING", "STARTING"))
+        self.assertFalse(r.spec["accessRoutingReady"])
+        client.is_route_ready.assert_not_called()
+
+    def test_missing_cr_after_operation_finished_fails(self):
+        r = row("RUNNING")
+        r.operation = "NONE"
+        client = Mock()
+        client.get_notebook_cr.return_value = None
+        with patch("app.notebook.reconcile.provision") as provision:
+            reconcile(r, client)
+        self.assertEqual((r.state, r.operation, r.error), ("FAILED", "FAILED", "NOTEBOOK_RESOURCE_MISSING"))
+        provision.assert_not_called()
+
     def test_worker_runs_sync_until_stopped(self):
         from unittest.mock import patch
-        from app.notebook.service import worker
+        from app.notebook.worker import worker
         stop = Mock()
         stop.is_set.side_effect = [False, False, True]
-        with patch("app.notebook.service.NotebookClient") as client_cls, patch("app.notebook.service.sync_once") as sync:
+        with patch("app.notebook.worker.NotebookClient") as client_cls, patch("app.notebook.worker.sync_once") as sync:
             worker(stop)
         client_cls.assert_called_once()
         self.assertEqual(sync.call_count, 2)
@@ -196,18 +261,18 @@ class NotebookTests(unittest.TestCase):
 
     def test_worker_recreates_client_after_failure(self):
         from unittest.mock import patch
-        from app.notebook.service import worker
+        from app.notebook.worker import worker
         stop = Mock()
         stop.is_set.side_effect = [False, False, True]
-        with patch("app.notebook.service.NotebookClient") as client_cls, patch("app.notebook.service.sync_once", side_effect=[RuntimeError("down"), None]):
-            with self.assertLogs("app.notebook.service", level="WARNING"):
+        with patch("app.notebook.worker.NotebookClient") as client_cls, patch("app.notebook.worker.sync_once", side_effect=[RuntimeError("down"), None]):
+            with self.assertLogs("app.notebook.worker", level="WARNING"):
                 worker(stop)
         self.assertEqual(client_cls.call_count, 2)
 
     def test_start_worker_stops_on_event(self):
         from unittest.mock import patch
-        from app.notebook.service import start_worker
-        with patch("app.notebook.service.NotebookClient"), patch("app.notebook.service.sync_once"):
+        from app.notebook.worker import start_worker
+        with patch("app.notebook.worker.NotebookClient"), patch("app.notebook.worker.sync_once"):
             stop, thread = start_worker()
             self.assertTrue(thread.daemon)
             stop.set()
@@ -220,9 +285,9 @@ class NotebookTests(unittest.TestCase):
         client = Mock()
         client.get_notebook_cr.return_value = None
         events = []
-        with patch("app.notebook.gitlab.provision", side_effect=lambda *a: events.append("git")) as provision, \
-                patch("app.notebook.service.check_git_secret", side_effect=lambda *a: events.append("secret")), \
-                patch("app.notebook.service.ensure_volumes", side_effect=lambda *a: events.append("pvc")):
+        with patch("app.notebook.reconcile.provision", side_effect=lambda *a: events.append("git")) as provision, \
+                patch("app.notebook.reconcile.check_git_secret", side_effect=lambda *a: events.append("secret")), \
+                patch("app.notebook.reconcile.ensure_volumes", side_effect=lambda *a: events.append("pvc")):
             client.create_notebook_cr.side_effect = lambda *a: events.append("cr")
             reconcile(r, client)
         provision.assert_called_once_with(r, client)   # CR 생성 전에 GitLab 준비

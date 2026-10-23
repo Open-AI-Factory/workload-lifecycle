@@ -7,6 +7,7 @@ from kubernetes.config.config_exception import ConfigException
 from app.core.config import config
 from app.notebook.client import NotebookClient
 from app.notebook.cr import STOP, NotebookCR
+from app.notebook.pods import NotebookPods
 from app.notebook.client_exception import NotebookApiException, NotebookConnectException
 
 
@@ -134,10 +135,34 @@ class NotebookCommandTests(unittest.TestCase):
         with self.assertRaises(NotebookApiException):
             self.client.delete_pvc("ns", "code")
 
+    def test_custom_object_calls_use_named_arguments(self):
+        self.client._custom.get_namespaced_custom_object.return_value = {}
+        self.client.get_notebook_cr("ns", "nb")
+        self.assertEqual(self.client._custom.get_namespaced_custom_object.call_args.kwargs,
+                         {"group": "kubeflow.org", "version": "v1", "namespace": "ns", "plural": "notebooks", "name": "nb"})
+        self.client.create_notebook_cr("ns", "nb", self.spec, "git")
+        create = self.client._custom.create_namespaced_custom_object.call_args.kwargs
+        self.assertNotIn("name", create)
+        self.assertEqual((create["plural"], create["body"]["kind"]), ("notebooks", "Notebook"))
+
+    def test_list_notebook_pods_wraps_items(self):
+        self.client._core.list_namespaced_pod.return_value = S(items=[S(metadata=S(name="nb-0"))])
+        pods = self.client.list_notebook_pods("ns", "nb")
+        self.assertIsInstance(pods, NotebookPods)
+        self.assertEqual(pods.names, ["nb-0"])
+
+    def test_exists_notebook_pods_reads_one_pod(self):
+        self.client._core.list_namespaced_pod.return_value = S(items=[S()])
+        self.assertTrue(self.client.exists_notebook_pods("ns", "nb"))
+        self.assertEqual(self.client._core.list_namespaced_pod.call_args.kwargs,
+                         {"label_selector": "wlm-notebook=nb", "limit": 1})
+        self.client._core.list_namespaced_pod.return_value = S(items=[])
+        self.assertFalse(self.client.exists_notebook_pods("ns", "nb"))
+
     def test_stop_and_start_toggle_annotation(self):
         self.client.set_stop_annotation("ns", "nb")
         self.client.clear_stop_annotation("ns", "nb")
-        stop_body, start_body = [c.args[-1] for c in self.client._custom.patch_namespaced_custom_object.call_args_list]
+        stop_body, start_body = [c.kwargs["body"] for c in self.client._custom.patch_namespaced_custom_object.call_args_list]
         self.assertTrue(stop_body["metadata"]["annotations"][STOP])
         self.assertIsNone(start_body["metadata"]["annotations"][STOP])
 

@@ -15,9 +15,10 @@ from app.notebook.gitlab import provision, cleanup
 from app.notebook.schema import Create
 from app.notebook.service import prepare
 from app.notebook.service import read
-from app.notebook.service import reconcile
+from app.notebook.reconcile import reconcile
 from app.notebook.errors import NotebookOperationError
-from app.notebook.service import sync_once
+from app.notebook.worker import sync_once
+from app.notebook.model import Notebook
 from datetime import datetime, timezone
 from app.endpoint.notebook import notebook_router
 
@@ -350,7 +351,7 @@ class GitLabWorkflowTests(unittest.TestCase):
         client.create_notebook_cr.side_effect = lambda *a: events.append("notebook")
         # Secret·PVC 규칙 자체는 test_notebook_resources에서 검증
         with patch("app.notebook.gitlab.GitLabClient", return_value=api), \
-                patch("app.notebook.service.check_git_secret"), patch("app.notebook.service.ensure_volumes"):
+                patch("app.notebook.reconcile.check_git_secret"), patch("app.notebook.reconcile.ensure_volumes"):
             reconcile(row, client)
         self.assertEqual(events, ["group", "project", "token", "secret", "notebook"])
         self.assertEqual(client.create_notebook_cr.call_args.args[2]["git"]["projectId"], 7)
@@ -406,16 +407,20 @@ class GitLabWorkflowTests(unittest.TestCase):
             self.assertEqual(str(caught.exception), "GITLAB_CONNECTION_FAILED")
         self.assertEqual(str(GitLabError("fake-sensitive-response")), "GITLAB_REQUEST_FAILED")
 
+    def model_row(self):
+        """sync_once는 Notebook 모델 메서드(mark_failed 등)를 쓰므로 실제 모델 객체로 만든다"""
+        return Notebook(**vars(self.row()))
+
     def test_reconciler_persists_only_allowlisted_error_and_logs_no_upstream_text(self):
-        row, client, db = self.row(), Mock(), Mock()
+        row, client, db = self.model_row(), Mock(), Mock()
         row.operation = "CREATING"
         row.operation_started_at = datetime.now(timezone.utc)
         db.scalar.return_value = True
         db.scalars.return_value.all.return_value = [row]
         client.get_notebook_cr.side_effect = GitLabError("fake-sensitive-response")
-        with patch("app.notebook.service.session_factory") as factory:
+        with patch("app.notebook.worker.session_factory") as factory:
             factory.return_value.__enter__.return_value = db
-            with self.assertLogs("app.notebook.service", level="WARNING") as logs:
+            with self.assertLogs("app.notebook.worker", level="WARNING") as logs:
                 sync_once(client)
         self.assertEqual(row.error, "GITLAB_REQUEST_FAILED")
         self.assertEqual(row.operation, "FAILED")
@@ -425,15 +430,15 @@ class GitLabWorkflowTests(unittest.TestCase):
     def test_reconciler_keeps_operation_error_code(self):
         for error, expected in [(NotebookOperationError("PVC_IN_USE"), "PVC_IN_USE"),
                                 (RuntimeError("fake-upstream-body"), "CLUSTER_OPERATION_FAILED")]:
-            row, client, db = self.row(), Mock(), Mock()
+            row, client, db = self.model_row(), Mock(), Mock()
             row.desired_state, row.operation = "DELETED", "DELETING"
             row.operation_started_at = datetime.now(timezone.utc)
             db.scalar.return_value = True
             db.scalars.return_value.all.return_value = [row]
             client.get_notebook_cr.side_effect = error
-            with patch("app.notebook.service.session_factory") as factory:
+            with patch("app.notebook.worker.session_factory") as factory:
                 factory.return_value.__enter__.return_value = db
-                with self.assertLogs("app.notebook.service", level="WARNING") as logs:
+                with self.assertLogs("app.notebook.worker", level="WARNING") as logs:
                     sync_once(client)
             self.assertEqual((row.operation, row.error), ("DELETE_FAILED", expected))
             self.assertNotIn("fake-upstream-body", str(logs.output))

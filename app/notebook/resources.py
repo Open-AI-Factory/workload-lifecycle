@@ -59,23 +59,37 @@ def volumes_to_delete(row) -> list[str]:
 
 
 def delete_volumes(row, client) -> list[str]:
-    """삭제 정책인 PVC 중 아직 남아 있는 것에 삭제를 요청하고, 남아 있던 이름들을 돌려준다.
-    빈 목록이면 전부 사라진 것. Notebook Pod가 모두 종료된 뒤에 호출해야 한다."""
-    remaining = []   # (PVC 이름, PVC 객체) 중 아직 존재하는 것
+    """삭제 정책인 PVC 중 남아 있는 것에 삭제를 요청하고 그 이름들을 돌려준다. 빈 목록이면 전부 사라진 것.
+    Notebook Pod가 모두 종료된 뒤에 호출해야 한다."""
+    pvcs = _find_pvcs_to_delete(row, client)
+    if not pvcs:
+        return []
+    _check_deletable(pvcs, client.mounted_pvc_names(row.namespace))
+    _request_deletion(row, client, pvcs)
+    return [name for name, _ in pvcs]
+
+
+def _find_pvcs_to_delete(row, client) -> list[tuple[str, object]]:
+    """삭제 정책이 DELETE인 PVC 중 아직 존재하는 것 (이름, PVC 객체)"""
+    pvcs = []
     for name in volumes_to_delete(row):
         pvc = client.read_pvc(row.namespace, name)
         if pvc is not None:
-            remaining.append((name, pvc))
-    if not remaining:
-        return []
-    mounted = client.mounted_pvc_names(row.namespace)
-    for name, pvc in remaining:
+            pvcs.append((name, pvc))
+    return pvcs
+
+
+def _check_deletable(pvcs, mounted: set[str]) -> None:
+    """WLM이 만든 PVC이고 다른 Pod(WLM 밖 포함)가 쓰고 있지 않아야 삭제한다. 아니면 NotebookOperationError"""
+    for name, pvc in pvcs:
         if not _labels(pvc).get("wlm-notebook"):
             raise NotebookOperationError("PVC_ACCESS_DENIED")
-        # 다른 Pod(WLM 밖 포함)가 마운트 중인 PVC는 지우지 않는다
         if name in mounted:
             raise NotebookOperationError("PVC_IN_USE")
-    for name, pvc in remaining:
-        if not pvc.metadata.deletion_timestamp:   # 이미 삭제 요청된 것은 다시 보내지 않음
+
+
+def _request_deletion(row, client, pvcs) -> None:
+    """아직 삭제 요청 전인 PVC에만 삭제를 요청한다 (이미 Terminating이면 다시 보내지 않음)"""
+    for name, pvc in pvcs:
+        if not pvc.metadata.deletion_timestamp:
             client.delete_pvc(row.namespace, name)
-    return [name for name, _ in remaining]

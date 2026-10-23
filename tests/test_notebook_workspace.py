@@ -106,8 +106,8 @@ class WorkspaceTests(unittest.TestCase):
         row.namespace = "old-ns"
         client = Mock()
         client.get_notebook_cr.return_value = NotebookCR({"metadata": {}})
-        client.list_notebook_pods.return_value = []
-        from app.notebook.service import reconcile
+        client.exists_notebook_pods.return_value = False
+        from app.notebook.reconcile import reconcile
         reconcile(row, client)
         client.set_stop_annotation.assert_called_once_with("old-ns", row.id)
 

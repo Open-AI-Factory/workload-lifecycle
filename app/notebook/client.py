@@ -2,8 +2,8 @@
 
 규칙
 - 이 클래스는 Kubernetes 호출만 한다. 재사용 가능 여부·라벨·사용 중 같은 판단은 app/notebook/resources.py에서 한다.
-- 조회(get_/read_/list_)는 값을 돌려준다. 단건 조회는 없으면 None.
-- 명령(create_/delete_/stop_/start_)은 반환값이 없고 멱등이다. 이미 있으면(409)·이미 없으면(404) 조용히 넘어간다.
+- 조회(get_/read_/list_/exists_)는 값을 돌려준다. 단건 조회는 없으면 None, exists_는 bool.
+- 명령(create_/delete_/set_/clear_)은 반환값이 없고 멱등이다. 이미 있으면(409)·이미 없으면(404) 조용히 넘어간다.
   결과(사라졌는지 등)는 호출한 쪽이 다음 주기에 조회로 확인한다.
 - Kubernetes 오류는 NotebookApiException/NotebookConnectException으로 바꾼다(응답 본문은 노출하지 않음).
   예외: is_route_ready는 준비 여부 판정용이라 실패를 False로 돌려주고 원인(상태 코드)만 로그에 남긴다.
@@ -11,7 +11,7 @@
 import logging
 from datetime import datetime, timezone
 from functools import wraps
-from typing import Callable
+from typing import Callable, NamedTuple
 
 from kubernetes import client as k8s_client, config as k8s_config
 from kubernetes.client.exceptions import ApiException
@@ -21,12 +21,30 @@ from app.core.config import config
 from app.notebook.client_exception import NotebookApiException, NotebookConnectException
 from app.notebook.cr import STOP, NotebookCR
 from app.notebook.enums import Ide, VolumeKind
+from app.notebook.pods import NotebookPods
 
 
 logger = logging.getLogger(__name__)
 
-_NOTEBOOK = ("kubeflow.org", "v1", "notebooks")
-_VIRTUAL_SERVICE = ("networking.istio.io", "v1beta1", "virtualservices")
+
+
+class _GroupVersionResource(NamedTuple):
+    """CustomObjectsApi로 호출할 리소스 종류의 주소 (group/version/plural).
+    CR 하나를 담는 NotebookCR(cr.py)과 달리, '어떤 종류를 부를지'만 나타낸다"""
+    group: str
+    version: str
+    plural: str
+
+    def kwargs(self, namespace: str, name: str | None = None) -> dict:
+        """CustomObjectsApi 메서드에 넘길 키워드 인자. name을 생략하면 생성·목록용"""
+        kwargs = {"group": self.group, "version": self.version, "namespace": namespace, "plural": self.plural}
+        if name is not None:
+            kwargs["name"] = name
+        return kwargs
+
+
+_NOTEBOOK_GVR = _GroupVersionResource("kubeflow.org", "v1", "notebooks")
+_VIRTUAL_SERVICE_GVR = _GroupVersionResource("networking.istio.io", "v1beta1", "virtualservices")
 _TIMEOUT = 10
 
 
@@ -169,15 +187,15 @@ class NotebookClient:
     @_wrap_notebook_error
     def get_notebook_cr(self, ns: str, name: str) -> NotebookCR | None:
         """Notebook CR 조회. 없으면 None"""
-        raw = _or_none(self._custom.get_namespaced_custom_object, *_NOTEBOOK[:2], ns, _NOTEBOOK[2], name)
+        raw = _or_none(self._custom.get_namespaced_custom_object, **_NOTEBOOK_GVR.kwargs(ns, name))
         return None if raw is None else NotebookCR(raw)
 
 
     @_wrap_notebook_error
     def create_notebook_cr(self, ns: str, name: str, spec: dict, git_image: str) -> None:
         """Notebook CR 생성. 이미 있으면 무시. PVC·Git Secret 준비는 호출 전에 끝나 있어야 한다"""
-        _ignore_conflict(self._custom.create_namespaced_custom_object, *_NOTEBOOK[:2], ns, _NOTEBOOK[2],
-                         manifest(name, ns, spec, git_image))
+        _ignore_conflict(self._custom.create_namespaced_custom_object, **_NOTEBOOK_GVR.kwargs(ns),
+                         body=manifest(name, ns, spec, git_image))
 
 
     @_wrap_notebook_error
@@ -196,21 +214,27 @@ class NotebookClient:
 
 
     def _patch_stop(self, ns, name, value):
-        self._custom.patch_namespaced_custom_object(*_NOTEBOOK[:2], ns, _NOTEBOOK[2], name,
-            {"metadata": {"annotations": {STOP: value}}})
+        self._custom.patch_namespaced_custom_object(**_NOTEBOOK_GVR.kwargs(ns, name),
+                                                    body={"metadata": {"annotations": {STOP: value}}})
 
 
     @_wrap_notebook_error
     def delete_notebook_cr(self, ns: str, name: str) -> None:
         """Notebook CR 삭제. 이미 없으면 무시"""
-        _or_none(self._custom.delete_namespaced_custom_object, *_NOTEBOOK[:2], ns, _NOTEBOOK[2], name,
+        _or_none(self._custom.delete_namespaced_custom_object, **_NOTEBOOK_GVR.kwargs(ns, name),
                  body=k8s_client.V1DeleteOptions(propagation_policy="Foreground"))
 
 
     @_wrap_notebook_error
-    def list_notebook_pods(self, ns: str, name: str) -> list:
-        """해당 Notebook의 Pod 목록"""
-        return self._core.list_namespaced_pod(ns, label_selector=f"wlm-notebook={name}").items
+    def list_notebook_pods(self, ns: str, name: str) -> NotebookPods:
+        """해당 Notebook의 Pod 목록 (종료 중인 Pod 포함)"""
+        return NotebookPods(self._core.list_namespaced_pod(ns, label_selector=f"wlm-notebook={name}").items)
+
+
+    @_wrap_notebook_error
+    def exists_notebook_pods(self, ns: str, name: str) -> bool:
+        """해당 Notebook의 Pod가 하나라도 남아 있는지 (종료 중인 Pod 포함). 1개만 조회한다"""
+        return bool(self._core.list_namespaced_pod(ns, label_selector=f"wlm-notebook={name}", limit=1).items)
 
 
     @_wrap_notebook_error
@@ -234,8 +258,8 @@ class NotebookClient:
             if not any(e.conditions and e.conditions.ready for s in slices for e in s.endpoints or []):
                 return False
             step = "virtualservice"
-            vs = self._custom.get_namespaced_custom_object(*_VIRTUAL_SERVICE[:2], ns, _VIRTUAL_SERVICE[2],
-                f"notebook-{ns}-{name}", _request_timeout=_TIMEOUT)
+            vs = self._custom.get_namespaced_custom_object(**_VIRTUAL_SERVICE_GVR.kwargs(ns, f"notebook-{ns}-{name}"),
+                                                           _request_timeout=_TIMEOUT)
             path = f"/notebook/{ns}/{name}/"
             return bool(vs.get("spec", {}).get("gateways")) and any(
                 m.get("uri", {}).get("prefix") == path for h in vs.get("spec", {}).get("http", []) for m in h.get("match", []))
