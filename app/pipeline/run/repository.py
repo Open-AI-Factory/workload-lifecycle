@@ -32,3 +32,11 @@ class PipelineRunRepositroy:
             PipelineRun.status.not_in([RunStatus.SUCCEEDED, RunStatus.FAILED]),
         ))
         return session.scalar(stmt)
+
+
+    def exists_running_by_pipeline_name(self, pipeline_name: str) -> bool:
+        stmt = select(exists().where(
+            PipelineRun.pipeline_name == pipeline_name,
+            PipelineRun.status.not_in([RunStatus.SUCCEEDED, RunStatus.FAILED]),
+        ))
+        return session.scalar(stmt)

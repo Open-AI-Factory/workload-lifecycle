@@ -39,6 +39,7 @@ class Config(BaseSettings):
 
     JWT_SECRET_KEY: str
     JWT_ALGORITHM: str
+
     NOTEBOOK_NAMESPACE: str = ""
     NOTEBOOK_DEFAULT_WORKSPACE_ID: str = "default"
     NOTEBOOK_WORKSPACE_ENABLED: bool = False
@@ -59,6 +60,7 @@ class Config(BaseSettings):
     NOTEBOOK_CONFIGMAP_NAMESPACE: str = "kubeflow"
     NOTEBOOK_CONFIGMAP_NAME: str = ""
     NOTEBOOK_CONFIGMAP_SELECTOR: str = "app=jupyter-web-app"
+    
     GITLAB_URL: str = "https://gitlab.example.com:31543"
     GITLAB_API_TOKEN: SecretStr = SecretStr("")
     GITLAB_NAMESPACE_ID: int = 0
@@ -67,6 +69,15 @@ class Config(BaseSettings):
     GITLAB_NOTEBOOK_TOKEN_TTL_DAYS: int = 0
     GITLAB_CA_FILE: str = ""
     GITLAB_CA_SECRET: str = ""
+
+    JENKINS_URL: str
+    JENKINS_USER: str
+    JENKINS_TOKEN: str
+    JENKINS_GITLAB_CREDENTIALS_ID: str
+    JENKINS_HARBOR_CREDENTIALS_ID: str
+
+    HARBOR_REGISTRY: str
+    HARBOR_CA_SECRET: str
 
 
 class FileConfig(Config):

@@ -30,6 +30,16 @@ class PipelineRunService:
         self.repo = repo
 
 
+    def exists_running_pipeline(self, pipeline_name: str) -> bool:
+        """파이프라인의 어떤 버전이든 실행 중(PENDING/RUNNING)인 run이 있는지"""
+        return self.repo.exists_running_by_pipeline_name(pipeline_name=pipeline_name)
+
+
+    def exists_running_pipeline_version(self, template_id: int) -> bool:
+        """해당 템플릿 버전으로 실행 중(PENDING/RUNNING)인 run이 있는지"""
+        return self.repo.exists_running_by_template_id(template_id=template_id)
+
+
     def _validate_stage_runs(self, run: PipelineRunCreate):
         # TODO: devops
         

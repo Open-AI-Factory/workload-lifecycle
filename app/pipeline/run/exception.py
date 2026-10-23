@@ -18,4 +18,4 @@ class DuplicateRunNameException(CustomException):
 class ConcurrentRunInProgressException(CustomException):
     code = HTTPStatus.CONFLICT
     error_code = 6002
-    message = "Another run for this pipeline template version is still in progress"
+    message = "Another run for this pipeline template is still in progress"

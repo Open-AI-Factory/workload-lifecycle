@@ -24,6 +24,7 @@ class PipelineRunCreate(BaseModel):
 
 class PipelineRunInfoRead(PipelineRunInfo):
     id: int
+    template_id: int | None # 템플릿 삭제된 경우 None
     pipeline_name: str
     status: RunStatus
     error: str | None

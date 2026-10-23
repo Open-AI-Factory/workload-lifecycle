@@ -1,0 +1,104 @@
+pipeline {
+    agent {
+        kubernetes {
+            yaml '''
+spec:
+{% if tls_verify %}
+  volumes:
+  - name: harbor-ca
+    secret:
+      secretName: {{ harbor.ca_k8s_secret }}
+{% if git_server.ca_k8s_secret %}
+  - name: git-ca
+    secret:
+      secretName: {{ git_server.ca_k8s_secret }}
+{% endif %}
+{% endif %}
+  containers:
+  - name: jnlp
+{% if not tls_verify %}
+    env:
+    - name: GIT_SSL_NO_VERIFY
+      value: "true"
+{% elif git_server.ca_k8s_secret %}
+    env:
+    - name: GIT_CONFIG_COUNT
+      value: "1"
+    - name: GIT_CONFIG_KEY_0
+      value: "http.{{ git_server.base_url }}/.sslCAInfo"
+    - name: GIT_CONFIG_VALUE_0
+      value: /certs/git/ca.crt
+    volumeMounts:
+    - name: git-ca
+      mountPath: /certs/git
+{% endif %}
+{% for image in images %}
+  - name: {{ image.container_name }}
+    image: {{ kaniko_image }}
+    command: ["sleep"]
+    args: ["infinity"]
+{% if tls_verify %}
+    volumeMounts:
+    - name: harbor-ca
+      mountPath: /certs/harbor
+{% endif %}
+{% endfor %}
+'''
+        }
+    }
+    parameters {
+{% for image in images %}
+        string(name: '{{ image.tag_param }}', defaultValue: '', description: '{{ image.image }}')
+{% endfor %}
+    }
+    stages {
+        stage('Validate') {
+            steps {
+                script {
+{% for image in images %}
+                    if (!params['{{ image.tag_param }}']?.trim()) {
+                        error('{{ image.tag_param }} is required')
+                    }
+{% endfor %}
+                }
+            }
+        }
+        stage('Checkout') {
+            steps {
+                git url: '{{ git_url }}', branch: '{{ branch }}'{% if git_server.jenkins_credentials_id %}, credentialsId: '{{ git_server.jenkins_credentials_id }}'{% endif %}
+
+            }
+        }
+        stage('Build & Push') {
+            parallel {
+{% for image in images %}
+                stage('{{ image.stage_name }}') {
+                    steps {
+                        container('{{ image.container_name }}') {
+                            withCredentials([usernamePassword(credentialsId: '{{ harbor.jenkins_credentials_id }}', usernameVariable: 'HARBOR_USER', passwordVariable: 'HARBOR_PASSWORD')]) {
+                                sh '''
+                                    AUTH=$(printf '%s:%s' "$HARBOR_USER" "$HARBOR_PASSWORD" | base64 | tr -d '\\n')
+                                    mkdir -p /kaniko/.docker
+                                    printf '{"auths":{"{{ harbor.registry }}":{"auth":"%s"}}}' "$AUTH" > /kaniko/.docker/config.json
+                                '''
+                            }
+                            sh """
+                                /kaniko/executor \\
+                                    --context "\$WORKSPACE" \\
+                                    --dockerfile "\$WORKSPACE/{{ image.dockerfile_path }}" \\
+                                    --destination {{ image.image }}:${params['{{ image.tag_param }}']} \\
+{% if tls_verify %}
+                                    --registry-certificate {{ harbor.registry }}=/certs/harbor/ca.crt
+{% else %}
+                                    --skip-tls-verify \\
+                                    --skip-tls-verify-pull
+{% endif %}
+                            """
+                        }
+                    }
+                }
+{% endfor %}
+            }
+        }
+    }
+}

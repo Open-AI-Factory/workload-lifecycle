@@ -8,7 +8,7 @@ class PipelineRun(Base):
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     name = Column(String(255), nullable=False)
-    template_id = Column(BigInteger, ForeignKey("pipeline_template.id", ondelete="RESTRICT"), nullable=False)
+    template_id = Column(BigInteger, ForeignKey("pipeline_template.id", ondelete="SET NULL"), nullable=True)
     pipeline_name = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
     status = Column(String(50), nullable=False)

@@ -220,11 +220,12 @@ class KFPRunService:
             kfp_run_model.error = str(e.message)
             return RunStatus.FAILED
 
-        # DB 업데이트 (finished_at/error는 KFP 응답값 그대로, 미도달이면 None)
+        # DB 업데이트
         status = _KFP_STATE_TO_RUN_STATUS.get(kfp_run_resp.state, RunStatus.PENDING)
         kfp_run_model.status = status
         kfp_run_model.kfp_state = kfp_run_resp.state
-        kfp_run_model.finished_at = kfp_run_resp.finished_at
+        if status in (RunStatus.SUCCEEDED, RunStatus.FAILED):
+            kfp_run_model.finished_at = kfp_run_resp.finished_at
         kfp_run_model.error = kfp_run_resp.error.message if kfp_run_resp.error else None
 
         return status

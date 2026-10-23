@@ -9,6 +9,8 @@ from app.pipeline.template.schema import (
     PipelineInfoRead,
 )
 from app.pipeline.template.exception import InvalidRequestTemplateNameException
+from app.pipeline.run import pipeline_run_service
+from app.pipeline.run.exception import ConcurrentRunInProgressException
 
 
 template_router = APIRouter(prefix="/api/pipeline/template", tags=["Pipeline Template"])
@@ -77,6 +79,8 @@ def get_pipeline_template(pipeline_name: str, template_id: int):
     status_code=HTTPStatus.NO_CONTENT,
 )
 def delete_pipeline_template(pipeline_name: str):
+    if pipeline_run_service.exists_running_pipeline(pipeline_name=pipeline_name):
+        raise ConcurrentRunInProgressException
     pipeline_template_service.delete_template(name=pipeline_name)
 
 
@@ -86,4 +90,6 @@ def delete_pipeline_template(pipeline_name: str):
     status_code=HTTPStatus.NO_CONTENT,
 )
 def delete_pipeline_template_version(pipeline_name: str, template_id: int):
+    if pipeline_run_service.exists_running_pipeline_version(template_id=template_id):
+        raise ConcurrentRunInProgressException
     pipeline_template_service.delete_template_version(name=pipeline_name, id=template_id)
