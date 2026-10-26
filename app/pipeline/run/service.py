@@ -12,6 +12,8 @@ from app.pipeline.run.model import PipelineRun
 from app.pipeline.run.repository import PipelineRunRepositroy
 from app.pipeline.run.schema import PipelineRunCreate, PipelineRunInfoRead, PipelineRunRead
 from app.pipeline.run.tasks import (
+    devops_run_task,
+    devops_poll_task,
     kfp_run_task,
     kfp_poll_task,
     kserve_run_task,
@@ -21,6 +23,7 @@ from app.pipeline.run.tasks import (
 )
 from app.pipeline.template import pipeline_template_service
 from app.pipeline.template.exception import NotFoundTemplateException
+from app.jenkins.run import devops_run_service
 from app.kubeflow.run import kfp_run_service
 from app.kserve.run import kserve_run_service
 
@@ -41,7 +44,8 @@ class PipelineRunService:
 
 
     def _validate_stage_runs(self, run: PipelineRunCreate):
-        # TODO: devops
+        # devops
+        devops_run_service.validate_run(template_id=run.run_info.template_id, devops_run=run.devops_stage)
         
         # mlops_kfp
         kfp_run_service.validate_run(template_id=run.run_info.template_id, kfp_run=run.mlops_kfp_stage)
@@ -51,7 +55,9 @@ class PipelineRunService:
 
 
     def _create_stage_pending_runs(slef, run: PipelineRunCreate, run_model: PipelineRun):
-        # TODO: devops
+        # devops
+        devops_run_info = mapper.to_devops_run_info_schema(run_model=run_model)
+        devops_run_service.create_pending_jenkins_run(run_info=devops_run_info, devops_run=run.devops_stage)
 
         # mlops_kfp
         kfp_run_info = mapper.to_kfp_run_info_schema(run_model=run_model)
@@ -101,10 +107,9 @@ class PipelineRunService:
         if run_model is None:
             raise NotFoundRunException
 
-        # TODO: devops
-
         return PipelineRunRead(
             run_info=mapper.to_run_schema(run_model=run_model),
+            devops_stage=devops_run_service.get_jenkins_run(run_id=id),
             mlops_kfp_stage=kfp_run_service.get_kfp_run(run_id=id),
             mlops_serving_stage=kserve_run_service.get_kserve_run(run_id=id),
         )
@@ -118,7 +123,11 @@ class PipelineRunService:
         run_model.status = RunStatus.RUNNING
 
         tasks = []
-        # TODO: devops stage
+        if devops_run_service.has_jenkins_run(run_id=id):
+            tasks += [
+                devops_run_task.si(run_id=id),
+                devops_poll_task.si(run_id=id)
+            ]
         if kfp_run_service.has_kfp_run(run_id=id):
             tasks += [
                 kfp_run_task.si(run_model.id, run_model.template_id, run_model.name),

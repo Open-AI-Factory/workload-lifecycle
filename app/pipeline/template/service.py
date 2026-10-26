@@ -9,6 +9,7 @@ from app.pipeline.template.exception import (
     NotFoundTemplateException,
     MismatchTemplateNameException,
 )
+from app.jenkins.template import devops_template_service
 from app.kubeflow.template import kfp_template_service
 from app.kserve.template import kserve_template_service
 
@@ -21,7 +22,10 @@ class PipelineTemplateService:
     def _validate_stage_templates(self, template: PipelineTemplateCreate):
         is_empty = True
 
-        # TODO: devops
+        # devops
+        if template.devops_stage is not None:
+            devops_template_service.validate_template(pipeline_name=template.pipeline_info.name, devops_stage=template.devops_stage)
+            is_empty = False
 
         # mlops_kfp
         if template.mlops_kfp_stage is not None:
@@ -38,7 +42,11 @@ class PipelineTemplateService:
 
 
     def _create_stage_templates(self, template: PipelineTemplateCreate, template_model: PipelineTemplate) -> PipelineTemplateRead:
-        # TODO: devops
+        # devops
+        devops_read = None
+        if template.devops_stage is not None:
+            devops_pipeline_info = mapper.to_devops_pipeline_info_schema(template_model)
+            devops_read = devops_template_service.create_jenkins(pipeline_info=devops_pipeline_info, devops_stage=template.devops_stage)
         
         # mlops_kfp
         kfp_read = None
@@ -55,9 +63,9 @@ class PipelineTemplateService:
             kserve_pipeline_info = mapper.to_kserve_pipeline_info_schema(template_model)
             kserve_read = kserve_template_service.create_template(pipeline_info=kserve_pipeline_info, serving_stage=template.mlops_serving_stage)
 
-
         return PipelineTemplateRead(
             pipeline_info=mapper.to_template_schema(template_model),
+            devops_stage=devops_read,
             mlops_kfp_stage=kfp_read,
             mlops_serving_stage=kserve_read,
         )
@@ -118,10 +126,9 @@ class PipelineTemplateService:
         if template_model is None:
             raise NotFoundTemplateException
 
-        # TODO: devops
-
         return PipelineTemplateRead(
             pipeline_info=mapper.to_template_schema(template_model),
+            devops_stage=devops_template_service.get_jenkins_version(template_id=id),
             mlops_kfp_stage=kfp_template_service.get_kfp_version(template_id=id),
             mlops_serving_stage=kserve_template_service.get_kserve_version(template_id=id),
         )
@@ -135,7 +142,8 @@ class PipelineTemplateService:
         if latest_model is None:
             raise NotFoundTemplateException
 
-        # TODO: devops
+        # devops
+        devops_template_service.delete_jenkins(pipeline_name=name)
 
         # mlops_kfp
         kfp_template_service.delete_kfp(pipeline_name=name)
@@ -157,7 +165,8 @@ class PipelineTemplateService:
         if name != template_model.name:
             raise MismatchTemplateNameException
 
-        # TODO: devops
+        # devops
+        devops_template_service.delete_jenkins_version(template_id=id)
 
         # mlops_kfp
         if self.repo.count_by_name(name=name) <= 1:

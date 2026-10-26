@@ -55,11 +55,15 @@ spec:
         stage('Validate') {
             steps {
                 script {
+                    // 태그가 빈 이미지는 빌드를 건너뛰므로, 전부 비어 있을 때만 실패
+                    if (!(
 {% for image in images %}
-                    if (!params['{{ image.tag_param }}']?.trim()) {
-                        error('{{ image.tag_param }} is required')
-                    }
+                        params['{{ image.tag_param }}']?.trim(){% if not loop.last %} ||{% endif %}
+
 {% endfor %}
+                    )) {
+                        error('at least one image tag is required')
+                    }
                 }
             }
         }
@@ -73,6 +77,9 @@ spec:
             parallel {
 {% for image in images %}
                 stage('{{ image.stage_name }}') {
+                    when {
+                        expression { params['{{ image.tag_param }}']?.trim() }
+                    }
                     steps {
                         container('{{ image.container_name }}') {
                             withCredentials([usernamePassword(credentialsId: '{{ harbor.jenkins_credentials_id }}', usernameVariable: 'HARBOR_USER', passwordVariable: 'HARBOR_PASSWORD')]) {

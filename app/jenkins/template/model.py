@@ -12,7 +12,7 @@ class DevopsStage(Base):
     pipeline_version = Column(Integer, nullable=False)
     notebook_id = Column(BigInteger, nullable=False)
     git_url = Column(String(255), nullable=False) 
-    branch = Column(String(255), nullable=False)
+    git_branch = Column(String(255), nullable=False)
     # DevopsImageCreate 목록 (dockerfile_path, harbor_project, artifact_name)
     images = Column(JSON, nullable=False)
     jenkins_item_name = Column(String(255), nullable=True, unique=True)

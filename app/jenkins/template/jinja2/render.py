@@ -1,5 +1,3 @@
-import re
-
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
 from app.core.config import config
@@ -33,15 +31,10 @@ def image_tag_param(harbor_project: str, artifact_name: str) -> str:
     return f"tag_{harbor_project}/{artifact_name}"
 
 
-def _container_name(artifact_name: str) -> str:
-    # K8s 컨테이너명 규칙: 소문자·숫자·-, 63자 이하
-    return ("kaniko-" + re.sub(r"[^a-z0-9-]", "-", artifact_name.lower()))[:63].rstrip("-")
-
-
-def _to_image_vars(image: DevopsImageCreate) -> dict[str, str]:
+def _to_image_vars(idx: int, image: DevopsImageCreate) -> dict[str, str]:
     return {
         "stage_name": f"{image.harbor_project}/{image.artifact_name}",
-        "container_name": _container_name(image.artifact_name),
+        "container_name": f"kaniko-{idx}",
         "dockerfile_path": image.dockerfile_path,
         "image": f"{_HARBOR['registry']}/{image.harbor_project}/{image.artifact_name}",
         "tag_param": image_tag_param(image.harbor_project, image.artifact_name),
@@ -49,12 +42,12 @@ def _to_image_vars(image: DevopsImageCreate) -> dict[str, str]:
 
 
 def render_config_xml(git_url: str, description: str, devops_stage: DevopsStageCreate) -> str:
-    images = [_to_image_vars(image) for image in devops_stage.images]
+    images = [_to_image_vars(idx, image) for idx, image in enumerate(devops_stage.images)]
 
     script = _env.get_template("pipeline.groovy.j2").render(
         tls_verify=config.ENV != "local",
         git_url=git_url,
-        branch=devops_stage.branch,
+        branch=devops_stage.git_branch,
         git_server=_GIT_SERVER,
         harbor=_HARBOR,
         kaniko_image=_KANIKO_IMAGE,

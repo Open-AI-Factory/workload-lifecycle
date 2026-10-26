@@ -1,4 +1,5 @@
 from app.core.enums import RunStatus
+from app.jenkins.run.schema import DevopsRunInfo
 from app.kserve.run.schema import KserveRunInfo
 from app.kubeflow.run.schema import KfpRunInfo
 from app.pipeline.run.model import PipelineRun
@@ -14,6 +15,15 @@ def to_run_model(run: PipelineRunCreate, template: PipelineTemplateRead) -> Pipe
         description=run.run_info.description,
         status=RunStatus.PENDING,
         run_type=run.run_info.run_type,
+    )
+
+
+def to_devops_run_info_schema(run_model: PipelineRun) -> DevopsRunInfo:
+    return DevopsRunInfo(
+        id=run_model.id,
+        template_id=run_model.template_id,
+        name=run_model.name,
+        description=run_model.description,
     )
 
 

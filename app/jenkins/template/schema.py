@@ -16,7 +16,7 @@ class DevopsImageCreate(BaseModel):
 
 class DevopsStageCreate(BaseModel):
     notebook_id: int
-    branch: str
+    git_branch: str
     images: list[DevopsImageCreate]
 
 
