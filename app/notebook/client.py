@@ -21,7 +21,10 @@ from app.core.config import config
 from app.notebook.client_exception import NotebookApiException, NotebookConnectException
 from app.notebook.cr import STOP, NotebookCR
 from app.notebook.enums import Ide, VolumeKind
+from app.notebook.git_secret import GitCredentialSecret
+from app.notebook.labels import NOTEBOOK_LABEL
 from app.notebook.pods import NotebookPods
+from app.notebook.pvc import NotebookPvc
 
 
 logger = logging.getLogger(__name__)
@@ -160,8 +163,8 @@ fi
         import json
         annotations["notebooks.kubeflow.org/http-headers-request-set"] = json.dumps({"X-RStudio-Root-Path": f"/notebook/{namespace}/{name}/"})
     return {"apiVersion": "kubeflow.org/v1", "kind": "Notebook",
-            "metadata": {"name": name, "namespace": namespace, "labels": {"wlm-notebook": name}, "annotations": annotations},
-            "spec": {"template": {"metadata": {"labels": {"wlm-notebook": name}}, "spec": pod}}}
+            "metadata": {"name": name, "namespace": namespace, "labels": {NOTEBOOK_LABEL: name}, "annotations": annotations},
+            "spec": {"template": {"metadata": {"labels": {NOTEBOOK_LABEL: name}}, "spec": pod}}}
 
 
 class NotebookClient:
@@ -228,13 +231,13 @@ class NotebookClient:
     @_wrap_notebook_error
     def list_notebook_pods(self, ns: str, name: str) -> NotebookPods:
         """해당 Notebook의 Pod 목록 (종료 중인 Pod 포함)"""
-        return NotebookPods(self._core.list_namespaced_pod(ns, label_selector=f"wlm-notebook={name}").items)
+        return NotebookPods(self._core.list_namespaced_pod(ns, label_selector=f"{NOTEBOOK_LABEL}={name}").items)
 
 
     @_wrap_notebook_error
     def exists_notebook_pods(self, ns: str, name: str) -> bool:
         """해당 Notebook의 Pod가 하나라도 남아 있는지 (종료 중인 Pod 포함). 1개만 조회한다"""
-        return bool(self._core.list_namespaced_pod(ns, label_selector=f"wlm-notebook={name}", limit=1).items)
+        return bool(self._core.list_namespaced_pod(ns, label_selector=f"{NOTEBOOK_LABEL}={name}", limit=1).items)
 
 
     @_wrap_notebook_error
@@ -274,15 +277,16 @@ class NotebookClient:
     # ───────── PVC / Pod ─────────
 
     @_wrap_notebook_error
-    def read_pvc(self, ns: str, name: str):
+    def read_pvc(self, ns: str, name: str) -> NotebookPvc | None:
         """PVC 조회. 없으면 None"""
-        return _or_none(self._core.read_namespaced_persistent_volume_claim, name, ns, _request_timeout=_TIMEOUT)
+        raw = _or_none(self._core.read_namespaced_persistent_volume_claim, name, ns, _request_timeout=_TIMEOUT)
+        return None if raw is None else NotebookPvc(raw)
 
 
     @_wrap_notebook_error
-    def list_managed_pvcs(self, ns: str) -> list:
-        """WLM이 만든(wlm-notebook 라벨) PVC 목록"""
-        return self._core.list_namespaced_persistent_volume_claim(ns, label_selector="wlm-notebook",
+    def list_wlm_pvcs(self, ns: str) -> list:
+        """WLM이 만든(NOTEBOOK_LABEL이 붙은) PVC 목록"""
+        return self._core.list_namespaced_persistent_volume_claim(ns, label_selector=NOTEBOOK_LABEL,
             _request_timeout=_TIMEOUT).items
 
 
@@ -312,9 +316,10 @@ class NotebookClient:
     # ───────── Secret ─────────
 
     @_wrap_notebook_error
-    def read_secret(self, ns: str, name: str):
-        """Secret 조회. 없으면 None"""
-        return _or_none(self._core.read_namespaced_secret, name, ns)
+    def read_secret(self, ns: str, name: str) -> GitCredentialSecret | None:
+        """Git 인증 Secret 조회. 없으면 None"""
+        raw = _or_none(self._core.read_namespaced_secret, name, ns)
+        return None if raw is None else GitCredentialSecret(raw)
 
 
     @_wrap_notebook_error

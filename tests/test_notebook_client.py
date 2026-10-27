@@ -8,6 +8,7 @@ from app.core.config import config
 from app.notebook.client import NotebookClient
 from app.notebook.cr import STOP, NotebookCR
 from app.notebook.pods import NotebookPods
+from app.notebook.pvc import NotebookPvc
 from app.notebook.client_exception import NotebookApiException, NotebookConnectException
 
 
@@ -144,6 +145,12 @@ class NotebookCommandTests(unittest.TestCase):
         create = self.client._custom.create_namespaced_custom_object.call_args.kwargs
         self.assertNotIn("name", create)
         self.assertEqual((create["plural"], create["body"]["kind"]), ("notebooks", "Notebook"))
+
+    def test_read_pvc_wraps_or_none(self):
+        self.client._core.read_namespaced_persistent_volume_claim.return_value = S(metadata=S(name="code", labels={"wlm-notebook": "nb"}, deletion_timestamp=None))
+        pvc = self.client.read_pvc("ns", "code")
+        self.assertIsInstance(pvc, NotebookPvc)
+        self.assertEqual((pvc.name, pvc.owner), ("code", "nb"))
 
     def test_list_notebook_pods_wraps_items(self):
         self.client._core.list_namespaced_pod.return_value = S(items=[S(metadata=S(name="nb-0"))])

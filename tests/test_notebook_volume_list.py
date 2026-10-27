@@ -17,14 +17,14 @@ class VolumeListTests(unittest.TestCase):
         self.pvc=S(metadata=S(name="code",labels={"wlm-notebook":"nb-old"},deletion_timestamp=None),
                    status=S(phase="Bound",capacity={"storage":"10Gi"}),
                    spec=S(resources=S(requests={"storage":"10Gi"}),storage_class_name="rook-ceph-block",access_modes=["ReadWriteOnce"]))
-        self.client.list_managed_pvcs.return_value=[self.pvc]
+        self.client.list_wlm_pvcs.return_value=[self.pvc]
 
     def listing(self):
         return list_volumes(self.db,self.ws,self.client)
 
     def test_lists_only_wlm_managed_pvcs(self):
         self.listing()
-        self.client.list_managed_pvcs.assert_called_once_with("ns")
+        self.client.list_wlm_pvcs.assert_called_once_with("ns")
 
     def test_retained_pvc_is_reusable(self):
         self.assertTrue(self.listing()[0]["reusable"])
@@ -52,7 +52,7 @@ class VolumeListTests(unittest.TestCase):
         self.assertEqual(self.listing()[0]["state"],"Terminating")
 
     def test_cluster_failure_is_503(self):
-        self.client.list_managed_pvcs.side_effect=NotebookApiException()
+        self.client.list_wlm_pvcs.side_effect=NotebookApiException()
         with self.assertRaises(HTTPException) as caught:
             self.listing()
         self.assertEqual(caught.exception.detail,"PVC_LIST_UNAVAILABLE")

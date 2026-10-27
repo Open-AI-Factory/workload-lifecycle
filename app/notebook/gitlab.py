@@ -1,6 +1,9 @@
 from app.core.config import config
 from app.gitlab.client import GitLabClient, GitLabError, token_policy
 from app.notebook.errors import NotebookOperationError
+from app.notebook.git_secret import (ASKPASS_KEY, GITLAB_PROJECT_LABEL, TOKEN_EXPIRES_AT_ANNOTATION,
+                                     TOKEN_ID_ANNOTATION, TOKEN_KEY, GitCredentialSecret)
+from app.notebook.labels import NOTEBOOK_LABEL
 
 ASKPASS = '''#!/bin/sh
 case "$1" in
@@ -11,22 +14,21 @@ esac
 '''
 
 
-def validate_secret(secret, row, project_id):
-    labels = secret.metadata.labels or {}
-    if labels.get("wlm-notebook") != row.id or labels.get("gitlab-project") != str(project_id):
+def validate_secret(secret: GitCredentialSecret, row, project_id: int) -> None:
+    """이미 있는 Git Secret을 그대로 써도 되는지 확인. 이 Notebook·이 프로젝트 것이고, 토큰 정보가 온전하며 만료 전이어야 한다"""
+    if not secret.is_owned_by(row.id):
         raise NotebookOperationError("GIT_CREDENTIAL_ACCESS_DENIED")
-    if not (secret.data or {}).get("token") or not (secret.data or {}).get("askpass"):
+    if not secret.is_for_project(project_id):
+        raise NotebookOperationError("GIT_CREDENTIAL_ACCESS_DENIED")
+    if not secret.has_token:
         raise NotebookOperationError("GIT_CREDENTIAL_INVALID")
-    from datetime import date, datetime, timezone
-    annotations = secret.metadata.annotations or {}
-    token_id = annotations.get("gitlab-token-id", "")
-    if not token_id.isdigit() or int(token_id) <= 0:
+    if not secret.has_askpass:
         raise NotebookOperationError("GIT_CREDENTIAL_INVALID")
-    try:
-        expiry = date.fromisoformat(annotations.get("gitlab-token-expires-at", ""))
-    except ValueError:
-        raise NotebookOperationError("GIT_CREDENTIAL_INVALID") from None
-    if expiry <= datetime.now(timezone.utc).date():
+    if secret.token_id is None:
+        raise NotebookOperationError("GIT_CREDENTIAL_INVALID")
+    if secret.expires_at is None:
+        raise NotebookOperationError("GIT_CREDENTIAL_INVALID")
+    if secret.is_expired:
         raise NotebookOperationError("GIT_CREDENTIAL_EXPIRED")
 
 
@@ -62,9 +64,9 @@ def provision(row, client, gitlab=None):
             client.create_secret(row.namespace, {
                 "apiVersion": "v1", "kind": "Secret", "type": "Opaque",
                 "metadata": {"name": secret_name,
-                    "labels": {"wlm-notebook": row.id, "gitlab-project": str(project["id"])},
-                    "annotations": {"gitlab-token-id": str(token["id"]), "gitlab-token-expires-at": token["expires_at"]}},
-                "stringData": {"askpass": ASKPASS, "token": token["token"]}})
+                    "labels": {NOTEBOOK_LABEL: row.id, GITLAB_PROJECT_LABEL: str(project["id"])},
+                    "annotations": {TOKEN_ID_ANNOTATION: str(token["id"]), TOKEN_EXPIRES_AT_ANNOTATION: token["expires_at"]}},
+                "stringData": {ASKPASS_KEY: ASKPASS, TOKEN_KEY: token["token"]}})
         except Exception:
             # Secret POST may have succeeded with a lost response. Never revoke
             # credentials already persisted in an owned, valid Secret.
@@ -79,7 +81,7 @@ def provision(row, client, gitlab=None):
             except Exception:
                 api.revoke(project["id"], token["id"])
                 raise
-            if (saved.metadata.annotations or {}).get("gitlab-token-id") != str(token["id"]):
+            if saved.token_id != token["id"]:
                 api.revoke(project["id"], token["id"])
     spec = dict(row.spec)
     spec["git"] = {**git, "projectId": project["id"]}
@@ -104,13 +106,10 @@ def cleanup(row, client, gitlab=None):
                 raise
         api.revoke_named_tokens(project_id, row.id)
         return
-    labels = secret.metadata.labels or {}
-    if labels.get("wlm-notebook") != row.id:
+    if not secret.is_owned_by(row.id):
         raise NotebookOperationError("GIT_CREDENTIAL_ACCESS_DENIED")
-    token_id = (secret.metadata.annotations or {}).get("gitlab-token-id")
-    project_id = labels.get("gitlab-project")
-    if token_id and project_id:
+    if secret.is_revocable:
         api = gitlab or GitLabClient()
-        api.revoke(int(project_id), int(token_id))
-        api.revoke_named_tokens(int(project_id), row.id)
+        api.revoke(secret.project_id, secret.token_id)
+        api.revoke_named_tokens(secret.project_id, row.id)
     client.delete_secret(row.namespace, git["credentialSecret"])

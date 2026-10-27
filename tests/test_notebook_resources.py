@@ -4,11 +4,17 @@ from types import SimpleNamespace as S
 from unittest.mock import Mock
 
 from app.notebook.errors import NotebookOperationError
+from app.notebook.git_secret import GitCredentialSecret
+from app.notebook.pvc import NotebookPvc
 from app.notebook.resources import check_git_secret, delete_volumes, ensure_volumes
 
 
-def pvc(owner=None, deleting=None):
-    return S(metadata=S(labels={"wlm-notebook": owner} if owner else {}, deletion_timestamp=deleting))
+def pvc(owner=None, deleting=None, name="data"):
+    return NotebookPvc(S(metadata=S(name=name, labels={"wlm-notebook": owner} if owner else {}, deletion_timestamp=deleting)))
+
+
+def secret(owner, data):
+    return GitCredentialSecret(S(metadata=S(labels={"wlm-notebook": owner}), data=data))
 
 
 def row(volumes, policies=None, git=None):
@@ -47,7 +53,10 @@ class EnsureVolumesTests(unittest.TestCase):
         cases = [(volume("code", "EXISTING"), None, "PVC_NOT_FOUND"),
                  (volume("code", "EXISTING"), pvc(), "PVC_ACCESS_DENIED"),
                  (volume("code"), pvc(owner="other"), "PVC_ALREADY_EXISTS"),
-                 (volume("code", "EXISTING"), pvc(owner="old", deleting="now"), "PVC_TERMINATING")]
+                 (volume("code", "EXISTING"), pvc(owner="old", deleting="now"), "PVC_TERMINATING"),
+                 # 삭제 중이면 이름 충돌·라벨보다 먼저 PVC_TERMINATING (잠시 후 재시도하면 되는 상황)
+                 (volume("code"), pvc(owner="other", deleting="now"), "PVC_TERMINATING"),
+                 (volume("code", "EXISTING"), pvc(deleting="now"), "PVC_TERMINATING")]
         for v, existing, expected in cases:
             self.client.read_pvc.return_value = existing
             self.assertEqual(self.code(row([v])), expected)
@@ -63,14 +72,14 @@ class GitSecretTests(unittest.TestCase):
     def test_rules(self):
         client = Mock()
         r = row([], git={"credentialSecret": "nb-git"})
-        for secret, expected in [(None, "GIT_CREDENTIAL_ACCESS_DENIED"),
-                                 (S(metadata=S(labels={"wlm-notebook": "other"}), data={"askpass": "x"}), "GIT_CREDENTIAL_ACCESS_DENIED"),
-                                 (S(metadata=S(labels={"wlm-notebook": "nb"}), data={}), "GIT_CREDENTIAL_INVALID")]:
-            client.read_secret.return_value = secret
+        for found, expected in [(None, "GIT_CREDENTIAL_ACCESS_DENIED"),
+                                 (secret("other", {"askpass": "x"}), "GIT_CREDENTIAL_ACCESS_DENIED"),
+                                 (secret("nb", {}), "GIT_CREDENTIAL_INVALID")]:
+            client.read_secret.return_value = found
             with self.assertRaises(NotebookOperationError) as caught:
                 check_git_secret(r, client)
             self.assertEqual(caught.exception.code, expected)
-        client.read_secret.return_value = S(metadata=S(labels={"wlm-notebook": "nb"}), data={"askpass": "x"})
+        client.read_secret.return_value = secret("nb", {"askpass": "x"})
         check_git_secret(r, client)
 
     def test_no_git_is_noop(self):

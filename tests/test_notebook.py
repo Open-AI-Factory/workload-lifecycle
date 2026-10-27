@@ -16,6 +16,7 @@ from app.notebook.client import manifest
 from app.notebook.reconcile import reconcile
 from app.notebook.cr import NotebookCR
 from app.notebook.pods import NotebookPods
+from app.notebook.pvc import NotebookPvc
 
 
 def body(git=None):
@@ -130,7 +131,7 @@ class NotebookTests(unittest.TestCase):
         client.get_notebook_cr.return_value = None
         client.list_notebook_pods.return_value = NotebookPods([])
         client.mounted_pvc_names.return_value = set()
-        pvc = SimpleNamespace(metadata=SimpleNamespace(labels={"wlm-notebook": "nb-test"}, deletion_timestamp=None))
+        pvc = NotebookPvc(SimpleNamespace(metadata=SimpleNamespace(name="data", labels={"wlm-notebook": "nb-test"}, deletion_timestamp=None)))
         client.read_pvc.side_effect = lambda ns, name: pvc if name == "data" else None
         with patch("app.notebook.reconcile.cleanup") as cleanup:
             reconcile(r, client)                       # 1주기: 삭제 요청만 하고 대기

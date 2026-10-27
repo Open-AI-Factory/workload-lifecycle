@@ -11,6 +11,7 @@ import requests
 from app.core.config import config
 from app.gitlab.client import GitLabClient, GitLabError
 from app.notebook.client_exception import NotebookApiException
+from app.notebook.git_secret import GitCredentialSecret
 from app.notebook.gitlab import provision, cleanup
 from app.notebook.schema import Create
 from app.notebook.service import prepare
@@ -72,10 +73,10 @@ class GitLabWorkflowTests(unittest.TestCase):
         return api
 
     def secret(self, row, token_id="9", expiry="2099-01-01"):
-        return SimpleNamespace(metadata=SimpleNamespace(
+        return GitCredentialSecret(SimpleNamespace(metadata=SimpleNamespace(
             labels={"wlm-notebook": row.id, "gitlab-project": "7"},
             annotations={"gitlab-token-id": token_id, "gitlab-token-expires-at": expiry}),
-            data={"token": "encoded-fake-token", "askpass": "encoded-script"})
+            data={"token": "encoded-fake-token", "askpass": "encoded-script"}))
 
     def test_new_repository_prepares_default_group_and_notebook_secret(self):
         spec = self.prepared()
