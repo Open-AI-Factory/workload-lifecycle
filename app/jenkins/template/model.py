@@ -10,7 +10,7 @@ class DevopsStage(Base):
     pipeline_template_id = Column(BigInteger, ForeignKey("pipeline_template.id", ondelete="RESTRICT"), nullable=False)
     pipeline_name = Column(String(255), nullable=False)
     pipeline_version = Column(Integer, nullable=False)
-    notebook_id = Column(BigInteger, nullable=False)
+    notebook_id = Column(String(63), nullable=False)
     git_url = Column(String(255), nullable=False) 
     git_branch = Column(String(255), nullable=False)
     # DevopsImageCreate 목록 (dockerfile_path, harbor_project, artifact_name)
