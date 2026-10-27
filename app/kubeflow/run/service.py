@@ -5,6 +5,7 @@ from ml_metadata.proto import metadata_store_pb2
 
 from app.core.db import transactional_new
 from app.core.enums import RunStatus
+from app.core.config import config
 from app.kubeflow.mlmd_client import MLMDClient
 from app.kubeflow.run import mapper
 from app.kubeflow.run.exception import NotFoundKFPRunException, InvalidKFPRunRequestException
@@ -84,11 +85,11 @@ class KFPRunService:
     def _set_run_params(self, kfp_template: MlopsKfpStageRead, kfp_run: MlopsKfpStageRunCreate) -> dict:
         params = {param.name: param.value for param in kfp_run.pipeline_params}
 
-        # 이미지 uri 추가 - 템플릿에 저장된 image_name + 요청받은 image_tag
+        # 이미지 uri 추가 - harbor host + 템플릿에 저장된 image_name ("project/artifact") + 요청받은 image_tag
         image_name_by_component = {c.name: c.image_name for c in kfp_template.components}
         for img in kfp_run.image_tags:
             image_name = image_name_by_component[img.component_name]
-            params[f"{img.component_name}_image_uri"] = f"{image_name}:{img.image_tag}"
+            params[f"{img.component_name}_image_uri"] = f"{config.HARBOR_REGISTRY}/{image_name}:{img.image_tag}"
         return params
 
 

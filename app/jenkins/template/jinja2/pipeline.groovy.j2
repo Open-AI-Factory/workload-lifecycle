@@ -3,6 +3,10 @@ pipeline {
         kubernetes {
             yaml '''
 spec:
+  hostAliases:
+  - ip: "{{ harbor.ip }}"
+    hostnames:
+    - "{{ harbor.host }}"
 {% if tls_verify %}
   volumes:
   - name: harbor-ca
