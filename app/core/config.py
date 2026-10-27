@@ -76,8 +76,14 @@ class Config(BaseSettings):
     JENKINS_GITLAB_CREDENTIALS_ID: str
     JENKINS_HARBOR_CREDENTIALS_ID: str
 
-    HARBOR_REGISTRY: str
+    HARBOR_IP: str
+    HARBOR_PORT: int
+    HARBOR_HOST: str
     HARBOR_CA_SECRET: str
+
+    @property
+    def HARBOR_REGISTRY(self) -> str:
+        return f"{self.HARBOR_HOST}:{self.HARBOR_PORT}"
 
 
 class FileConfig(Config):

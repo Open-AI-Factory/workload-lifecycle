@@ -22,6 +22,7 @@ class DevopsRunService:
 
     def validate_run(self, template_id: int, devops_run: DevopsStageRunCreate) -> None:
         # TODO
+        # image_tags - 템플릿 image 키:값 동일한지 확인
         pass
 
 

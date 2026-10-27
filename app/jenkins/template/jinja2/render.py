@@ -20,6 +20,8 @@ _GIT_SERVER = {
 }
 _HARBOR = {
     "registry": config.HARBOR_REGISTRY,
+    "host": config.HARBOR_HOST,
+    "ip": config.HARBOR_IP,
     "jenkins_credentials_id": config.JENKINS_HARBOR_CREDENTIALS_ID,
     "ca_k8s_secret": config.HARBOR_CA_SECRET,
 }
