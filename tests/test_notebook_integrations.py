@@ -7,6 +7,7 @@ from app.notebook.catalog import images, parse_images
 from app.notebook.client import manifest
 from app.notebook.client_exception import NotebookApiException
 from app.notebook.schema import Git
+from app.notebook.git_secret import GitCredentialSecret
 from app.notebook.gitlab import provision, cleanup
 from app.gitlab.client import GitLabClient, GitLabError
 from app.core.config import config
@@ -106,8 +107,8 @@ class IntegrationTests(unittest.TestCase):
         row = test_notebook.row("DELETED")
         row.spec["git"].update(projectName="repo", credentialSecret="nb-git")
         client, api = Mock(), Mock()
-        client.read_secret.return_value = SimpleNamespace(metadata=SimpleNamespace(
-            labels={"wlm-notebook": row.id, "gitlab-project": "7"}, annotations={"gitlab-token-id": "9"}))
+        client.read_secret.return_value = GitCredentialSecret(SimpleNamespace(metadata=SimpleNamespace(
+            labels={"wlm-notebook": row.id, "gitlab-project": "7"}, annotations={"gitlab-token-id": "9"})))
         cleanup(row, client, api)
         api.revoke.assert_called_once_with(7, 9)
         client.delete_secret.assert_called_once_with("test", "nb-git")

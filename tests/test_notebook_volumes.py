@@ -4,6 +4,7 @@ from types import SimpleNamespace as S
 from unittest.mock import Mock
 from fastapi import HTTPException
 from app.notebook.client_exception import NotebookApiException
+from app.notebook.pvc import NotebookPvc
 from app.notebook.volumes import validate_volumes
 
 
@@ -30,7 +31,7 @@ class VolumePreflightTests(unittest.TestCase):
         self.check_error("PVC_IN_USE")
 
     def test_new_name_exists(self):
-        self.client.read_pvc.return_value = S(metadata=S(deletion_timestamp=None))
+        self.client.read_pvc.return_value = NotebookPvc(S(metadata=S(deletion_timestamp=None)))
         self.check_error("PVC_ALREADY_EXISTS")
 
     def test_existing_missing(self):
@@ -39,13 +40,20 @@ class VolumePreflightTests(unittest.TestCase):
 
     def test_existing_unmanaged_pvc_denied(self):
         self.spec["volumes"][0]["source"] = "EXISTING"
-        self.client.read_pvc.return_value = S(metadata=S(deletion_timestamp=None, labels={}))
+        self.client.read_pvc.return_value = NotebookPvc(S(metadata=S(deletion_timestamp=None, labels={})))
         self.check_error("PVC_ACCESS_DENIED")
 
     def test_existing_managed_pvc_allowed(self):
         self.spec["volumes"][0]["source"] = "EXISTING"
-        self.client.read_pvc.return_value = S(metadata=S(deletion_timestamp=None, labels={"wlm-notebook": "nb-old"}))
+        self.client.read_pvc.return_value = NotebookPvc(S(metadata=S(deletion_timestamp=None, labels={"wlm-notebook": "nb-old"})))
         validate_volumes(self.db, "test", self.spec, self.client)
+
+    def test_terminating_reported_before_conflict_or_label(self):
+        terminating = NotebookPvc(S(metadata=S(name="code", deletion_timestamp="now", labels={})))
+        for source in ("NEW", "EXISTING"):
+            self.spec["volumes"][0]["source"] = source
+            self.client.read_pvc.return_value = terminating
+            self.check_error("PVC_TERMINATING")
 
     def test_cluster_failure_is_503(self):
         self.client.read_pvc.side_effect = NotebookApiException()
@@ -55,4 +63,4 @@ class VolumePreflightTests(unittest.TestCase):
         validate_volumes(self.db, "test", self.spec, self.client)
         self.db.add.assert_not_called()
         self.db.commit.assert_not_called()
-        self.client.create_notebook.assert_not_called()
+        self.client.create_notebook_cr.assert_not_called()

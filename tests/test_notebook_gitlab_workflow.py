@@ -11,12 +11,15 @@ import requests
 from app.core.config import config
 from app.gitlab.client import GitLabClient, GitLabError
 from app.notebook.client_exception import NotebookApiException
+from app.notebook.git_secret import GitCredentialSecret
 from app.notebook.gitlab import provision, cleanup
 from app.notebook.schema import Create
 from app.notebook.service import prepare
 from app.notebook.service import read
-from app.notebook.service import reconcile
-from app.notebook.service import sync_once
+from app.notebook.reconcile import reconcile
+from app.notebook.errors import NotebookOperationError
+from app.notebook.worker import sync_once
+from app.notebook.model import Notebook
 from datetime import datetime, timezone
 from app.endpoint.notebook import notebook_router
 
@@ -70,10 +73,10 @@ class GitLabWorkflowTests(unittest.TestCase):
         return api
 
     def secret(self, row, token_id="9", expiry="2099-01-01"):
-        return SimpleNamespace(metadata=SimpleNamespace(
+        return GitCredentialSecret(SimpleNamespace(metadata=SimpleNamespace(
             labels={"wlm-notebook": row.id, "gitlab-project": "7"},
             annotations={"gitlab-token-id": token_id, "gitlab-token-expires-at": expiry}),
-            data={"token": "encoded-fake-token", "askpass": "encoded-script"})
+            data={"token": "encoded-fake-token", "askpass": "encoded-script"}))
 
     def test_new_repository_prepares_default_group_and_notebook_secret(self):
         spec = self.prepared()
@@ -270,8 +273,9 @@ class GitLabWorkflowTests(unittest.TestCase):
     def test_expired_secret_fails_without_automatic_rotation(self):
         row, client, api = self.row(), Mock(), self.provision_api()
         client.read_secret.return_value = self.secret(row, expiry="2000-01-01")
-        with self.assertRaises(ValueError):
+        with self.assertRaises(NotebookOperationError) as caught:
             provision(row, client, api)
+        self.assertEqual(caught.exception.code, "GIT_CREDENTIAL_EXPIRED")   # reasonCode로 그대로 남음
         api.project_token.assert_not_called()
 
     def test_secret_read_failure_stops_before_token_creation(self):
@@ -303,7 +307,7 @@ class GitLabWorkflowTests(unittest.TestCase):
         row, client, api = self.row(), Mock(), self.provision_api()
         client.read_secret.side_effect = [None, self.secret(row, expiry="2000-01-01")]
         client.create_secret.side_effect = NotebookApiException()
-        with self.assertRaises(ValueError):
+        with self.assertRaises(NotebookOperationError):
             provision(row, client, api)
         api.revoke.assert_called_once_with(7, 9)
 
@@ -338,18 +342,20 @@ class GitLabWorkflowTests(unittest.TestCase):
     def test_reconciler_provisions_git_before_notebook_creation(self):
         row, client, api = self.row(), Mock(), self.provision_api()
         row.operation = "CREATING"
-        client.get_notebook.return_value = None
+        client.get_notebook_cr.return_value = None
         client.read_secret.return_value = None
         events = []
         api.ensure_group.side_effect = lambda *a: events.append("group") or {"id": 2}
         api.ensure_project.side_effect = lambda *a, **kw: events.append("project") or {"id": 7}
         api.project_token.side_effect = lambda *a, **kw: events.append("token") or {"id": 9, "token": "fake", "expires_at": "2099-01-01"}
         client.create_secret.side_effect = lambda *a: events.append("secret")
-        client.create_notebook.side_effect = lambda *a: events.append("notebook")
-        with patch("app.notebook.gitlab.GitLabClient", return_value=api):
+        client.create_notebook_cr.side_effect = lambda *a: events.append("notebook")
+        # Secret·PVC 규칙 자체는 test_notebook_resources에서 검증
+        with patch("app.notebook.gitlab.GitLabClient", return_value=api), \
+                patch("app.notebook.reconcile.check_git_secret"), patch("app.notebook.reconcile.ensure_volumes"):
             reconcile(row, client)
         self.assertEqual(events, ["group", "project", "token", "secret", "notebook"])
-        self.assertEqual(client.create_notebook.call_args.args[2]["git"]["projectId"], 7)
+        self.assertEqual(client.create_notebook_cr.call_args.args[2]["git"]["projectId"], 7)
         self.assertNotIn("fake", str(row.spec))
 
     def test_revoke_failure_keeps_secret_for_retry(self):
@@ -402,21 +408,41 @@ class GitLabWorkflowTests(unittest.TestCase):
             self.assertEqual(str(caught.exception), "GITLAB_CONNECTION_FAILED")
         self.assertEqual(str(GitLabError("fake-sensitive-response")), "GITLAB_REQUEST_FAILED")
 
+    def model_row(self):
+        """sync_once는 Notebook 모델 메서드(mark_failed 등)를 쓰므로 실제 모델 객체로 만든다"""
+        return Notebook(**vars(self.row()))
+
     def test_reconciler_persists_only_allowlisted_error_and_logs_no_upstream_text(self):
-        row, client, db = self.row(), Mock(), Mock()
+        row, client, db = self.model_row(), Mock(), Mock()
         row.operation = "CREATING"
         row.operation_started_at = datetime.now(timezone.utc)
         db.scalar.return_value = True
         db.scalars.return_value.all.return_value = [row]
-        client.get_notebook.side_effect = GitLabError("fake-sensitive-response")
-        with patch("app.notebook.service.session_factory") as factory:
+        client.get_notebook_cr.side_effect = GitLabError("fake-sensitive-response")
+        with patch("app.notebook.worker.session_factory") as factory:
             factory.return_value.__enter__.return_value = db
-            with self.assertLogs("app.notebook.service", level="WARNING") as logs:
+            with self.assertLogs("app.notebook.worker", level="WARNING") as logs:
                 sync_once(client)
         self.assertEqual(row.error, "GITLAB_REQUEST_FAILED")
         self.assertEqual(row.operation, "FAILED")
         self.assertNotIn("fake-sensitive-response", str(logs.output))
         db.commit.assert_called_once()
+
+    def test_reconciler_keeps_operation_error_code(self):
+        for error, expected in [(NotebookOperationError("PVC_IN_USE"), "PVC_IN_USE"),
+                                (RuntimeError("fake-upstream-body"), "CLUSTER_OPERATION_FAILED")]:
+            row, client, db = self.model_row(), Mock(), Mock()
+            row.desired_state, row.operation = "DELETED", "DELETING"
+            row.operation_started_at = datetime.now(timezone.utc)
+            db.scalar.return_value = True
+            db.scalars.return_value.all.return_value = [row]
+            client.get_notebook_cr.side_effect = error
+            with patch("app.notebook.worker.session_factory") as factory:
+                factory.return_value.__enter__.return_value = db
+                with self.assertLogs("app.notebook.worker", level="WARNING") as logs:
+                    sync_once(client)
+            self.assertEqual((row.operation, row.error), ("DELETE_FAILED", expected))
+            self.assertNotIn("fake-upstream-body", str(logs.output))
 
     def test_token_request_uses_explicit_policy_and_repository_scopes(self):
         api = self.api([{"id": 9, "token": "fake", "expires_at": "2099-01-01"}])

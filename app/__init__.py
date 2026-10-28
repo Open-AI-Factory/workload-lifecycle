@@ -19,7 +19,7 @@ from app.endpoint import router
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    from app.notebook.service import start_worker
+    from app.notebook.worker import start_worker
     reconciler = start_worker() if config.NOTEBOOK_NAMESPACE or config.NOTEBOOK_WORKSPACE_NAMESPACES else None
     try:
         yield
