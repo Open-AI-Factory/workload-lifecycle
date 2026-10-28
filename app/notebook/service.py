@@ -1,5 +1,8 @@
-import logging
-import threading
+"""Notebook API 처리 (HTTP 요청 스레드에서 실행).
+
+요청을 검증하고 DB에 목표 상태(desired_state)·작업(operation)을 기록한 뒤 바로 응답한다.
+실제 Kubernetes·GitLab 처리는 worker.py의 백그라운드 스레드가 reconcile.py로 진행한다.
+"""
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -7,13 +10,11 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from app.core.config import config
 from app.core.db.session import session_factory
-from app.notebook.client import STOP, NotebookClient
 from app.notebook.model import Notebook
 from app.notebook.workspace import workspace_resolver
 from app.notebook.repositories import check_repository, ensure_repository_free, lock_repository, managed_group_path
 from app.gitlab.client import GitLabError, token_policy
-
-logger = logging.getLogger(__name__)
+from app.notebook.enums import NotebookDesiredState, NotebookOperation, NotebookState, ResourceSource, VolumeKind
 
 # Workspace 볼륨 안의 clone 디렉터리 (요청으로 받지 않고 고정)
 GIT_DIRECTORY = "project"
@@ -37,7 +38,7 @@ def read(row):
 
 def get_notebook(db, name):
     row = db.get(Notebook, name)
-    if not row or row.state == "DELETED":
+    if not row or row.state == NotebookState.DELETED:
         raise HTTPException(404, "NOTEBOOK_NOT_FOUND")
     return row
 
@@ -54,7 +55,7 @@ def prepare(request, catalog=None, *, validate_git=True):
     for v in request.volumes:
         if v.storageClass and v.storageClass not in config.NOTEBOOK_STORAGE_CLASSES:
             raise HTTPException(400, "STORAGE_CLASS_NOT_ALLOWED")
-        if v.kind == "WORKSPACE" and v.accessMode == "ReadOnlyMany":
+        if v.kind == VolumeKind.WORKSPACE and v.accessMode == "ReadOnlyMany":
             raise HTTPException(400, "WORKSPACE_MUST_BE_WRITABLE")
     if not validate_git:
         spec = request.model_dump(exclude_none=True, exclude={"git"})
@@ -76,7 +77,7 @@ def prepare(request, catalog=None, *, validate_git=True):
         git.update(projectId=project["id"], ref=project["default_branch"])
     else:
         path = f"{group_path}/{git_request.projectName}"   # ref 생략 시 provision에서 기본 브랜치로 채움
-    new = git_request.source == "NEW"
+    new = git_request.source == ResourceSource.NEW
     spec = request.model_dump(exclude_none=True, exclude={"git"})
     spec["workspaceId"] = workspace.workspace_id
     name = "nb-" + uuid4().hex[:20]
@@ -103,8 +104,8 @@ def create(request):
         ensure_repository_free(db, spec["git"]["projectPath"], spec["git"].get("projectId"))
         from app.notebook.volumes import validate_volumes
         validate_volumes(db, workspace.namespace, spec)
-        row = Notebook(id=name, namespace=workspace.namespace, workspace_id=workspace.workspace_id, spec=spec, state="PENDING",
-                       desired_state="RUNNING", operation="CREATING", policies={}, conditions=[])
+        row = Notebook(id=name, namespace=workspace.namespace, workspace_id=workspace.workspace_id, spec=spec, state=NotebookState.PENDING,
+                       desired_state=NotebookDesiredState.RUNNING, operation=NotebookOperation.CREATING, policies={}, conditions=[])
         db.add(row)
         db.commit()
         db.refresh(row)
@@ -115,128 +116,24 @@ def action(name, desired, policies=None, force=False):
     with session_factory() as db:
         db.execute(select(Notebook).where(Notebook.id == name).with_for_update())
         row = get_notebook(db, name)
-        if force and row.operation != "DELETE_FAILED":
+        if force and row.operation != NotebookOperation.DELETE_FAILED:
             raise HTTPException(409, "FORCE_REQUIRES_DELETE_FAILURE")
-        if desired == "DELETED" and row.operation in {"DELETING", "FORCE_DELETING"}:
+        if desired == NotebookDesiredState.DELETED and row.operation in {NotebookOperation.DELETING, NotebookOperation.FORCE_DELETING}:
             raise HTTPException(409, "NOTEBOOK_DELETION_IN_PROGRESS")
-        if row.operation in {"DELETING", "FORCE_DELETING", "DELETE_FAILED"} and desired != "DELETED":
+        if row.operation in {NotebookOperation.DELETING, NotebookOperation.FORCE_DELETING, NotebookOperation.DELETE_FAILED} and desired != NotebookDesiredState.DELETED:
             raise HTTPException(409, "NOTEBOOK_DELETION_IN_PROGRESS")
-        if desired == "DELETED":
+        if desired == NotebookDesiredState.DELETED:
             if policies is not None:
                 if set(policies) - {v["name"] for v in row.spec["volumes"]}:
                     raise HTTPException(400, "UNKNOWN_VOLUME")
                 row.policies = policies
-            row.operation = "FORCE_DELETING" if force else "DELETING"
+            row.operation = NotebookOperation.FORCE_DELETING if force else NotebookOperation.DELETING
         else:
-            if row.operation not in {"NONE", "FAILED"}:
+            if row.operation not in {NotebookOperation.NONE, NotebookOperation.FAILED}:
                 raise HTTPException(409, "NOTEBOOK_OPERATION_IN_PROGRESS")
-            row.operation = "STARTING" if desired == "RUNNING" else "STOPPING"
+            row.operation = NotebookOperation.STARTING if desired == NotebookDesiredState.RUNNING else NotebookOperation.STOPPING
         row.desired_state = desired
         row.operation_started_at = datetime.now(timezone.utc)
         row.error = None
         db.commit()
         return read(row)
-
-
-def reconcile(row, client):
-    spec = row.spec
-    ns, name = row.namespace, row.id
-    cr = client.get_notebook(ns, name)
-    if row.desired_state == "DELETED":
-        if cr:
-            client.stop_notebook(ns, name)
-        pods = client.list_notebook_pods(ns, name)
-        if row.operation == "FORCE_DELETING":
-            client.delete_notebook(ns, name)
-            # Force only shortens pod grace period. Storage finalizers remain intact.
-            client.force_delete_pods(ns, [pod.metadata.name for pod in pods])
-        if pods:
-            return
-        if cr:
-            client.delete_notebook(ns, name)
-            return
-        done = True
-        for v in spec["volumes"]:
-            if row.policies.get(v["name"], "RETAIN") == "DELETE":
-                done = client.delete_pvc(ns, v["name"]) and done
-        if done:
-            from app.notebook.gitlab import cleanup
-            cleanup(row, client)
-            row.state, row.operation = "DELETED", "NONE"
-        return
-    if row.desired_state == "STOPPED":
-        if cr:
-            client.stop_notebook(ns, name)
-        if not client.list_notebook_pods(ns, name):
-            row.state, row.operation = "STOPPED", "NONE"
-        return
-    if not cr:
-        if row.operation == "NONE":
-            row.state, row.operation, row.error = "FAILED", "FAILED", "NOTEBOOK_RESOURCE_MISSING"
-            return
-        from app.notebook.gitlab import provision
-        provision(row, client)
-        client.create_notebook(ns, name, row.spec, config.NOTEBOOK_GIT_IMAGE)
-        return
-    if STOP in cr.get("metadata", {}).get("annotations", {}):
-        if client.list_notebook_pods(ns, name):
-            row.state = "PENDING"
-            return
-        client.start_notebook(ns, name)
-    pods = client.list_notebook_pods(ns, name)
-    row.conditions = [{"type": c.type, "status": str(c.status).upper(),
-                       "reason": c.reason, "message": c.message,
-                       "lastTransitionTime": c.last_transition_time.isoformat() if c.last_transition_time else None}
-                      for pod in pods for c in pod.status.conditions or []]
-    ready = any(not pod.metadata.deletion_timestamp and any(c.type == "Ready" and c.status == "True" for c in pod.status.conditions or []) for pod in pods)
-    row.state = "RUNNING" if ready else "PENDING"
-    if ready:
-        row.operation, row.error = "NONE", None
-    row.spec = {**row.spec, "accessRoutingReady": client.is_route_ready(ns, name) if ready else False}
-
-
-def sync_once(client):
-    with session_factory() as db:
-        # Transaction lock allows multiple web workers without duplicate reconcilers.
-        from sqlalchemy import text
-        if not db.scalar(text("SELECT pg_try_advisory_xact_lock(72010908)")):
-            return
-        rows = db.scalars(select(Notebook).where(Notebook.state != "DELETED", Notebook.operation.not_in(["FAILED", "DELETE_FAILED"])).with_for_update(skip_locked=True)).all()
-        for row in rows:
-            try:
-                reconcile(row, client)
-                if row.operation != "NONE" and (datetime.now(timezone.utc) - row.operation_started_at).total_seconds() > config.NOTEBOOK_OPERATION_TIMEOUT:
-                    row.operation = "DELETE_FAILED" if row.desired_state == "DELETED" else "FAILED"
-                    row.error = "OPERATION_TIMEOUT"
-            except GitLabError as error:
-                row.operation = "DELETE_FAILED" if row.desired_state == "DELETED" else "FAILED"
-                row.error = error.code
-                logger.warning("Notebook GitLab operation failed: %s", row.id)
-            except Exception:
-                # Do not persist upstream exception bodies containing credentials or manifests.
-                row.operation = "DELETE_FAILED" if row.desired_state == "DELETED" else "FAILED"
-                row.error = "CLUSTER_OPERATION_FAILED"
-                logger.warning("Notebook cluster operation failed: %s", row.id)
-        db.commit()
-
-
-def worker(stop: threading.Event):
-    # kubernetes python client는 동기(blocking) API라 별도 스레드에서 주기적으로 실행한다.
-    client = None
-    while not stop.is_set():
-        try:
-            if client is None:
-                client = NotebookClient()
-            sync_once(client)
-        except Exception:
-            logger.warning("Notebook reconciliation unavailable")
-            client = None
-        # sleep 대신 wait: 종료 요청(stop.set()) 시 즉시 깨어나 루프를 빠져나간다.
-        stop.wait(max(1, config.NOTEBOOK_SYNC_SECONDS))
-
-
-def start_worker():
-    stop = threading.Event()
-    thread = threading.Thread(target=worker, args=(stop,), name="notebook-reconciler", daemon=True)
-    thread.start()
-    return stop, thread

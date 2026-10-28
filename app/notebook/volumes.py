@@ -3,6 +3,9 @@ from sqlalchemy import select
 from app.notebook.model import Notebook
 from app.notebook.client import NotebookClient
 from app.core.config import config
+from app.notebook.enums import NotebookState, ResourceSource
+from app.notebook.labels import NOTEBOOK_LABEL
+from app.notebook.pvc import NotebookPvc
 
 
 def list_volumes(db, workspace, client=None):
@@ -19,7 +22,7 @@ def list_volumes(db, workspace, client=None):
     # 1-2. PVC 이름별 정보 정리
     my_pvc_names = set()      # 원본 visible_names : 이 워크스페이스 Notebook이 썼던 PVC
     other_pvc_names = set()   # 원본 foreign_names : 다른 워크스페이스 Notebook이 썼던 PVC
-    pvc_kind = {}             # 원본 kinds         : {PVC이름: "WORKSPACE" 또는 "DATA"}
+    pvc_kind = {}             # 원본 kinds         : {PVC이름: VolumeKind 값}
     pvc_assigned_to = {}      # 원본 assignments   : {PVC이름: [이 PVC를 쓰는, 삭제 안 된 Notebook ID들]}
 
     for row in rows:
@@ -30,7 +33,7 @@ def list_volumes(db, workspace, client=None):
                 pvc_kind[name] = volume["kind"]
             else:
                 other_pvc_names.add(name)
-            if row.state != "DELETED":           # 삭제된 Notebook은 PVC를 점유하지 않은 것으로 봄
+            if row.state != NotebookState.DELETED:           # 삭제된 Notebook은 PVC를 점유하지 않은 것으로 봄
                 if name not in pvc_assigned_to:
                     pvc_assigned_to[name] = []
                 pvc_assigned_to[name].append(row.id)   # 워크스페이스 구분 없이 전부 기록
@@ -38,8 +41,8 @@ def list_volumes(db, workspace, client=None):
     # ───────── 2단계: Kubernetes ─────────
     try:
         client = client or NotebookClient()   # 테스트에서는 가짜 client를 넘기고, 운영에서는 진짜를 씀
-        # kubectl get pvc -n <ns> -l wlm-notebook  (WLM이 만든 PVC만)
-        pvcs = client.list_managed_pvcs(workspace.namespace)
+        # kubectl get pvc -n <ns> -l wlm-notebook  (WLM이 만든 PVC만, NOTEBOOK_LABEL)
+        pvcs = client.list_wlm_pvcs(workspace.namespace)
         # 지금 namespace의 Pod가 실제로 마운트하고 있는 PVC 이름들
         mounted = client.mounted_pvc_names(workspace.namespace)
     except Exception:
@@ -52,7 +55,7 @@ def list_volumes(db, workspace, client=None):
 
         # (a) 라벨 재확인: label_selector로 이미 걸렀지만 한 번 더 확인하는 안전장치
         labels = pvc.metadata.labels or {}
-        if not labels.get("wlm-notebook"):
+        if not labels.get(NOTEBOOK_LABEL):
             continue
 
         # (b) 이 워크스페이스 기록이 없는 PVC(옛날에 만든 것 등)는 조건부로만 보여줌
@@ -104,7 +107,7 @@ def list_volumes(db, workspace, client=None):
 def validate_volumes(db, namespace, spec, client=None):
     """Read-only preflight, shared by preview and locked creation."""
     names = {v["name"] for v in spec["volumes"]}
-    rows = db.scalars(select(Notebook).where(Notebook.namespace == namespace, Notebook.state != "DELETED")).all()
+    rows = db.scalars(select(Notebook).where(Notebook.namespace == namespace, Notebook.state != NotebookState.DELETED)).all()
     if any(names.intersection(v["name"] for v in row.spec["volumes"]) for row in rows):
         raise HTTPException(409, "PVC_ALREADY_ASSIGNED")
     try:
@@ -112,19 +115,34 @@ def validate_volumes(db, namespace, spec, client=None):
         if names & client.mounted_pvc_names(namespace):
             raise HTTPException(409, "PVC_IN_USE")
         for volume in spec["volumes"]:
-            pvc = client.read_pvc(namespace, volume["name"])   # 없으면 None
-            if pvc is None:
-                if volume["source"] == "EXISTING":
-                    raise HTTPException(404, "PVC_NOT_FOUND")
-                continue
-            if pvc.metadata.deletion_timestamp:
-                raise HTTPException(409, "PVC_TERMINATING")
-            if volume["source"] == "NEW":
-                raise HTTPException(409, "PVC_ALREADY_EXISTS")
-            # EXISTING은 WLM이 만든(wlm-notebook 라벨) PVC만 재사용 가능
-            if not (pvc.metadata.labels or {}).get("wlm-notebook"):
-                raise HTTPException(403, "PVC_ACCESS_DENIED")
+            _check_requested_volume(volume, client.read_pvc(namespace, volume["name"]))
     except HTTPException:
         raise
     except Exception:
         raise HTTPException(503, "PVC_VALIDATION_UNAVAILABLE") from None
+
+
+def _check_requested_volume(volume: dict, pvc: NotebookPvc | None) -> None:
+    if volume["source"] == ResourceSource.NEW:
+        _check_new_volume(pvc)
+        return
+    _check_existing_volume(pvc)
+
+
+def _check_new_volume(pvc: NotebookPvc | None) -> None:
+    """NEW: 같은 이름의 PVC가 없어야 한다 (실제 생성은 reconcile에서)"""
+    if pvc is None:
+        return
+    if pvc.is_terminating:
+        raise HTTPException(409, "PVC_TERMINATING")       # 같은 이름 PVC가 지워지는 중 → 잠시 후 재시도
+    raise HTTPException(409, "PVC_ALREADY_EXISTS")
+
+
+def _check_existing_volume(pvc: NotebookPvc | None) -> None:
+    """EXISTING: WLM이 만든, 삭제 중이 아닌 PVC가 있어야 재사용할 수 있다"""
+    if pvc is None:
+        raise HTTPException(404, "PVC_NOT_FOUND")
+    if pvc.is_terminating:
+        raise HTTPException(409, "PVC_TERMINATING")
+    if not pvc.is_created_by_wlm:
+        raise HTTPException(403, "PVC_ACCESS_DENIED")

@@ -2,13 +2,14 @@ import yaml
 from fastapi import HTTPException
 from app.core.config import config
 from app.notebook.client import NotebookClient
+from app.notebook.enums import Ide
 
 
 def parse_images(raw):
     try:
         defaults = yaml.safe_load(raw)["spawnerFormDefaults"]
         result = []
-        for key, ide in [("image", "jupyter"), ("imageGroupOne", "vscode"), ("imageGroupTwo", "rstudio")]:
+        for key, ide in [("image", Ide.JUPYTER), ("imageGroupOne", Ide.VSCODE), ("imageGroupTwo", Ide.RSTUDIO)]:
             group = defaults.get(key) or {}
             choices = group.get("options", [])
             if not isinstance(choices, list) or not all(isinstance(i, str) and i for i in choices):
@@ -25,7 +26,7 @@ def parse_images(raw):
 
 def images(client=None):
     if config.NOTEBOOK_IMAGE_SOURCE == "STATIC":
-        return [{"value": i, "label": i, "ide": "jupyter", "default": n == 0} for n, i in enumerate(config.NOTEBOOK_IMAGES)]
+        return [{"value": i, "label": i, "ide": Ide.JUPYTER, "default": n == 0} for n, i in enumerate(config.NOTEBOOK_IMAGES)]
     if config.NOTEBOOK_IMAGE_SOURCE != "CONFIGMAP":
         raise HTTPException(503, "NOTEBOOK_IMAGE_SOURCE_INVALID")
     try:

@@ -9,6 +9,7 @@ from app.notebook.service import action, create, get_notebook, read, prepare
 from app.notebook.catalog import images
 from app.notebook.client import manifest
 from app.notebook.workspace import workspace_resolver
+from app.notebook.enums import NotebookDesiredState, NotebookOperation, NotebookState
 
 NotebookId = Annotated[str, Path(description="생성 응답의 notebookId. displayName이 아닙니다.", examples=["nb-855e4c84c97744718497"])]
 
@@ -59,7 +60,7 @@ def listing(workspace_id: str | None = Query(default=None, alias="workspaceId", 
     workspace_id = workspace_id or config.NOTEBOOK_DEFAULT_WORKSPACE_ID
     workspace_resolver.authorize(workspace_id)
     with session_factory() as db:
-        query = select(Notebook).where(Notebook.state != "DELETED", Notebook.workspace_id == workspace_id)
+        query = select(Notebook).where(Notebook.state != NotebookState.DELETED, Notebook.workspace_id == workspace_id)
         return [read(row) for row in db.scalars(query).all()]
 
 
@@ -82,28 +83,28 @@ def detail(notebook_id: NotebookId):
     summary="Notebook 시작·재시작 요청",
     description="중지된 Notebook의 실행을 요청하고 기존 PVC를 다시 마운트합니다. 기존 코드와 데이터를 보존합니다. 202는 요청 접수이며 상세 조회에서 RUNNING/NONE을 확인해야 실행 완료입니다. 다른 작업 진행 중에는 409가 발생할 수 있습니다.")
 def start(notebook_id: NotebookId):
-    return action(notebook_id, "RUNNING")
+    return action(notebook_id, NotebookDesiredState.RUNNING)
 
 
 @notebook_router.post("/notebooks/{notebook_id}/stop", status_code=202, response_model=NotebookDetail, response_model_exclude_unset=True,
     summary="Notebook 중지 요청 — PVC 보존",
     description="Notebook 실행 Pod를 종료하도록 요청합니다. Workspace/Data PVC는 삭제하지 않아 코드와 데이터를 유지합니다. 202 반환 후 상세 조회에서 STOPPED/NONE을 확인하세요.")
 def stop(notebook_id: NotebookId):
-    return action(notebook_id, "STOPPED")
+    return action(notebook_id, NotebookDesiredState.STOPPED)
 
 
 @notebook_router.delete("/notebooks/{notebook_id}", status_code=202, response_model=NotebookDetail, response_model_exclude_unset=True,
     summary="Notebook 삭제 요청 — 볼륨별 보존·삭제 선택",
     description='실행 종료 확인 → Notebook 리소스 삭제 → 선택한 PVC 정리 순서로 비동기 처리합니다. 본문을 생략하거나 정책을 지정하지 않은 PVC는 보존합니다. 예: {"volumePolicies":{"code-pvc":"RETAIN","data-pvc":"DELETE"}}. 정책 키는 실제 PVC 이름입니다. 202는 접수이며 삭제 완료 후 상세 조회는 404입니다. 관리형 GitLab 토큰과 Secret은 정리하지만 원격 저장소는 보존합니다. PVC 삭제 시 실제 저장 데이터 처리도 StorageClass의 reclaim policy에 따릅니다.')
 def delete(notebook_id: NotebookId, body: Delete = Body(default_factory=Delete)):
-    return action(notebook_id, "DELETED", body.volumePolicies)
+    return action(notebook_id, NotebookDesiredState.DELETED, body.volumePolicies)
 
 
 @notebook_router.post("/notebooks/{notebook_id}/force-delete", status_code=202, response_model=NotebookDetail, response_model_exclude_unset=True,
     summary="삭제 실패 Notebook 강제 삭제 요청",
     description="일반 삭제가 operationStatus=DELETE_FAILED 상태인 경우에만 사용할 수 있습니다. 기존에 승인된 볼륨 보존·삭제 정책을 유지하면서 리소스 삭제와 Pod 종료 유예시간 단축을 요청합니다. PVC 보호 finalizer는 임의로 제거하지 않습니다. 202 반환 후 상세 조회로 결과를 확인하세요.")
 def force_delete(notebook_id: NotebookId):
-    return action(notebook_id, "DELETED", force=True)
+    return action(notebook_id, NotebookDesiredState.DELETED, force=True)
 
 
 @notebook_router.post("/notebooks/{notebook_id}/launch", summary="실행 중인 Notebook IDE 접속 URL 조회",
@@ -111,7 +112,7 @@ def force_delete(notebook_id: NotebookId):
 def launch(notebook_id: NotebookId, body: Launch):
     with session_factory() as db:
         row = get_notebook(db, notebook_id)
-        if row.state != "RUNNING" or row.operation != "NONE":
+        if row.state != NotebookState.RUNNING or row.operation != NotebookOperation.NONE:
             raise HTTPException(409, "NOTEBOOK_NOT_READY")
         if body.ide != row.spec["ide"]:
             raise HTTPException(400, "IDE_MISMATCH")
