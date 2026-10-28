@@ -190,6 +190,19 @@ class RouteCheckTests(unittest.TestCase):
             "http": [{"match": [{"uri": {"prefix": "/notebook/ns/nb/"}}]}]}}
         self.assertTrue(client.is_route_ready("ns", "nb"))
 
+    def test_no_ready_endpoint_skips_virtual_service(self):
+        client = make_client()
+        client._discovery.list_namespaced_endpoint_slice.return_value = S(items=[S(endpoints=[S(conditions=None), S(conditions=S(ready=False))])])
+        self.assertFalse(client.is_route_ready("ns", "nb"))
+        client._custom.get_namespaced_custom_object.assert_not_called()
+
+    def test_virtual_service_without_gateway_is_not_ready(self):
+        client = make_client()
+        client._discovery.list_namespaced_endpoint_slice.return_value = S(items=[S(endpoints=[S(conditions=S(ready=True))])])
+        client._custom.get_namespaced_custom_object.return_value = {"spec": {"gateways": [],
+            "http": [{"match": [{"uri": {"prefix": "/notebook/ns/nb/"}}]}]}}
+        self.assertFalse(client.is_route_ready("ns", "nb"))
+
 
 if __name__ == "__main__":
     unittest.main()

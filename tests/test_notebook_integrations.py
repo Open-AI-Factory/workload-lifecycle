@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from fastapi import HTTPException
 from app.notebook.catalog import images, parse_images
-from app.notebook.client import manifest
+from app.notebook.manifest import notebook_cr_manifest
 from app.notebook.client_exception import NotebookApiException
 from app.notebook.schema import Git
 from app.notebook.git_secret import GitCredentialSecret
@@ -71,7 +71,7 @@ class IntegrationTests(unittest.TestCase):
     def test_push_credentials_are_mounted_only_when_enabled(self):
         spec = test_notebook.spec()
         spec["git"].update(credentialSecret="project-secret", pushEnabled=True)
-        pod = manifest("nb", "ns", spec, "git-image")["spec"]["template"]["spec"]
+        pod = notebook_cr_manifest("nb", "ns", spec, "git-image")["spec"]["template"]["spec"]
         self.assertIn({"name": "GIT_ASKPASS", "value": "/git-auth/askpass"}, pod["containers"][0]["env"])
         self.assertTrue(any(m["name"] == "git-auth" for m in pod["containers"][0]["volumeMounts"]))
 

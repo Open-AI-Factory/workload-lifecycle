@@ -1,7 +1,10 @@
-"""Kubeflow v1 Notebook adapter; PVCs intentionally have no Notebook ownerReference.
+"""Notebook이 쓰는 Kubernetes 리소스(Kubeflow Notebook CR·Pod·PVC·Secret·ConfigMap) 호출.
+
+PVC에는 Notebook CR의 ownerReference를 일부러 달지 않는다 (CR을 지워도 PVC는 삭제 정책에 따라 따로 정리).
 
 규칙
-- 이 클래스는 Kubernetes 호출만 한다. 재사용 가능 여부·라벨·사용 중 같은 판단은 app/notebook/resources.py에서 한다.
+- 이 클래스는 Kubernetes 호출만 한다. 재사용 가능 여부·소유자·사용 중 같은 판단은 resources.py와
+  조회 결과 클래스(NotebookCR·NotebookPods·NotebookPvc·GitCredentialSecret)에서 한다.
 - 조회(get_/read_/list_/exists_)는 값을 돌려준다. 단건 조회는 없으면 None, exists_는 bool.
 - 명령(create_/delete_/set_/clear_)은 반환값이 없고 멱등이다. 이미 있으면(409)·이미 없으면(404) 조용히 넘어간다.
   결과(사라졌는지 등)는 호출한 쪽이 다음 주기에 조회로 확인한다.
@@ -14,21 +17,21 @@ from functools import wraps
 from typing import Callable, NamedTuple
 
 from kubernetes import client as k8s_client, config as k8s_config
+from kubernetes.client import V1ConfigMap, V1Endpoint, V1PersistentVolumeClaim
 from kubernetes.client.exceptions import ApiException
 from kubernetes.config.config_exception import ConfigException
 
 from app.core.config import config
 from app.notebook.client_exception import NotebookApiException, NotebookConnectException
 from app.notebook.cr import STOP, NotebookCR
-from app.notebook.enums import Ide, VolumeKind
 from app.notebook.git_secret import GitCredentialSecret
 from app.notebook.labels import NOTEBOOK_LABEL
+from app.notebook.manifest import notebook_cr_manifest, notebook_prefix
 from app.notebook.pods import NotebookPods
 from app.notebook.pvc import NotebookPvc
 
 
 logger = logging.getLogger(__name__)
-
 
 
 class _GroupVersionResource(NamedTuple):
@@ -48,7 +51,7 @@ class _GroupVersionResource(NamedTuple):
 
 _NOTEBOOK_GVR = _GroupVersionResource("kubeflow.org", "v1", "notebooks")
 _VIRTUAL_SERVICE_GVR = _GroupVersionResource("networking.istio.io", "v1beta1", "virtualservices")
-_TIMEOUT = 10
+_REQUEST_TIMEOUT_SECONDS = 10
 
 
 def _wrap_notebook_error[**P, R](func: Callable[P, R]) -> Callable[P, R]:
@@ -85,86 +88,25 @@ def _ignore_conflict(call, *args, **kwargs):
             raise
 
 
-def manifest(name, namespace, spec, git_image):
-    resources = spec["resources"]
-    requests = {"cpu": str(resources["cpu"]), "memory": f'{resources["memoryGi"]}Gi'}
-    limits = {"cpu": str(resources.get("cpuLimit") or resources["cpu"]),
-              "memory": f'{resources.get("memoryLimitGi") or resources["memoryGi"]}Gi'}
-    if resources["gpu"]:
-        requests["nvidia.com/gpu"] = limits["nvidia.com/gpu"] = str(resources["gpu"])
-    volumes = [{"name": v["name"], "persistentVolumeClaim": {"claimName": v["name"]}} for v in spec["volumes"]]
-    mounts = [{"name": v["name"], "mountPath": v["mountPath"], "readOnly": v["accessMode"] == "ReadOnlyMany"} for v in spec["volumes"]]
-    pod = {"automountServiceAccountToken": False,
-           "securityContext": {"fsGroup": 100},
-           "containers": [{"name": name, "image": spec["image"],
-                           "ports": [{"containerPort": 8888, "name": "notebook-port"}],
-                           "env": [{"name": "NB_PREFIX", "value": f"/notebook/{namespace}/{name}"}],
-                           "resources": {"requests": requests, "limits": limits}, "volumeMounts": mounts}],
-           "volumes": volumes}
-    if resources["sharedMemory"]:
-        volumes.append({"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": f'{resources["memoryGi"]}Gi'}})
-        mounts.append({"name": "shm", "mountPath": "/dev/shm"})
-    git = spec.get("git")
-    if git:
-        workspace = next(v for v in spec["volumes"] if v["kind"] == VolumeKind.WORKSPACE)
-        # Clone into a temporary directory then rename. Restart preserves existing work.
-        script = '''set -eu
-target="/workspace/$GIT_DIRECTORY"
-if [ -d "$target/.git" ]; then
-  if [ -n "${WLM_GIT_AUTHOR_NAME:-}" ]; then
-    git -C "$target" config --local user.name "$WLM_GIT_AUTHOR_NAME"
-    git -C "$target" config --local user.email "$WLM_GIT_AUTHOR_EMAIL"
-  fi
-  exit 0
-fi
-if [ -e "$target" ]; then echo GIT_DESTINATION_NOT_EMPTY >&2; exit 1; fi
-temp=$(mktemp -d /workspace/.clone-XXXXXX)
-trap 'rm -rf "$temp"' EXIT
-git clone --quiet -- "$GIT_URL" "$temp" >/dev/null 2>&1 || { echo GIT_CLONE_FAILED >&2; exit 1; }
-git -C "$temp" checkout --quiet "$GIT_REF" >/dev/null 2>&1 || { echo GIT_REF_NOT_FOUND >&2; exit 1; }
-mv "$temp" "$target"
-if [ -n "${WLM_GIT_AUTHOR_NAME:-}" ]; then
-  git -C "$target" config --local user.name "$WLM_GIT_AUTHOR_NAME"
-  git -C "$target" config --local user.email "$WLM_GIT_AUTHOR_EMAIL"
-fi
-'''
-        env = [{"name": "GIT_URL", "value": git["repositoryUrl"]},
-               {"name": "GIT_REF", "value": git["ref"]},
-               {"name": "GIT_DIRECTORY", "value": git["directory"]},
-               {"name": "GIT_TERMINAL_PROMPT", "value": "0"}]
-        author = spec.get("gitAuthor")
-        if author:
-            env.extend([{"name": "WLM_GIT_AUTHOR_NAME", "value": author["name"]},
-                        {"name": "WLM_GIT_AUTHOR_EMAIL", "value": author["email"]}])
-        git_mounts = [{"name": workspace["name"], "mountPath": "/workspace"}]
-        if git.get("credentialSecret"):
-            volumes.append({"name": "git-auth", "secret": {"secretName": git["credentialSecret"], "defaultMode": 360}})
-            git_mounts.append({"name": "git-auth", "mountPath": "/git-auth", "readOnly": True})
-            script = 'export GIT_ASKPASS=/git-auth/askpass\n' + script
-            if git.get("pushEnabled"):
-                mounts.append({"name": "git-auth", "mountPath": "/git-auth", "readOnly": True})
-                pod["containers"][0]["env"].extend([
-                    {"name": "GIT_ASKPASS", "value": "/git-auth/askpass"},
-                    {"name": "GIT_TERMINAL_PROMPT", "value": "0"}])
-        # Disable certificate verification for Git HTTPS, regardless of environment.
-        script = 'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.sslVerify GIT_CONFIG_VALUE_0=false\n' + script
-        pod["containers"][0]["env"].extend([
-            {"name": "GIT_CONFIG_COUNT", "value": "1"},
-            {"name": "GIT_CONFIG_KEY_0", "value": "http.sslVerify"},
-            {"name": "GIT_CONFIG_VALUE_0", "value": "false"}])
-        pod["initContainers"] = [{"name": "git-clone", "image": git_image,
-                                  "command": ["/bin/sh", "-c", script], "env": env,
-                                  "volumeMounts": git_mounts,
-                                  "securityContext": {"runAsUser": 1000, "runAsGroup": 100, "allowPrivilegeEscalation": False}}]
-    annotations = {}
-    if spec["ide"] in {Ide.VSCODE, Ide.RSTUDIO}:
-        annotations["notebooks.kubeflow.org/http-rewrite-uri"] = "/"
-    if spec["ide"] == Ide.RSTUDIO:
-        import json
-        annotations["notebooks.kubeflow.org/http-headers-request-set"] = json.dumps({"X-RStudio-Root-Path": f"/notebook/{namespace}/{name}/"})
-    return {"apiVersion": "kubeflow.org/v1", "kind": "Notebook",
-            "metadata": {"name": name, "namespace": namespace, "labels": {NOTEBOOK_LABEL: name}, "annotations": annotations},
-            "spec": {"template": {"metadata": {"labels": {NOTEBOOK_LABEL: name}}, "spec": pod}}}
+type _RouteCheck = Callable[["NotebookClient", str, str], bool]
+
+
+def _route_check_step(step: str) -> Callable[[_RouteCheck], _RouteCheck]:
+    """is_route_ready 단계용. 판정용이라 조회 실패도 False(준비 안 됨)로 돌려주고, 단계와 원인을 로그에 남긴다
+    (예: 403이면 WLM ServiceAccount 권한 부족 → notebook-role 적용 필요)"""
+    def decorator(func: _RouteCheck) -> _RouteCheck:
+        @wraps(func)
+        def wrapper(self: "NotebookClient", ns: str, name: str) -> bool:
+            try:
+                return func(self, ns, name)
+            except ApiException as e:
+                logger.warning("notebook route check failed: %s/%s step=%s status=%s", ns, name, step, e.status)
+                return False
+            except Exception as e:
+                logger.warning("notebook route check failed: %s/%s step=%s error=%s", ns, name, step, type(e).__name__)
+                return False
+        return wrapper
+    return decorator
 
 
 class NotebookClient:
@@ -185,8 +127,6 @@ class NotebookClient:
         self._discovery = k8s_client.DiscoveryV1Api(api_client)
 
 
-    # ───────── Notebook CR ─────────
-
     @_wrap_notebook_error
     def get_notebook_cr(self, ns: str, name: str) -> NotebookCR | None:
         """Notebook CR 조회. 없으면 None"""
@@ -198,7 +138,7 @@ class NotebookClient:
     def create_notebook_cr(self, ns: str, name: str, spec: dict, git_image: str) -> None:
         """Notebook CR 생성. 이미 있으면 무시. PVC·Git Secret 준비는 호출 전에 끝나 있어야 한다"""
         _ignore_conflict(self._custom.create_namespaced_custom_object, **_NOTEBOOK_GVR.kwargs(ns),
-                         body=manifest(name, ns, spec, git_image))
+                         body=notebook_cr_manifest(name, ns, spec, git_image))
 
 
     @_wrap_notebook_error
@@ -216,7 +156,8 @@ class NotebookClient:
         self._patch_stop(ns, name, None)
 
 
-    def _patch_stop(self, ns, name, value):
+    def _patch_stop(self, ns: str, name: str, value: str | None) -> None:
+        """중지 annotation 값을 merge patch로 바꾼다. None이면 annotation이 지워진다"""
         self._custom.patch_namespaced_custom_object(**_NOTEBOOK_GVR.kwargs(ns, name),
                                                     body={"metadata": {"annotations": {STOP: value}}})
 
@@ -249,56 +190,58 @@ class NotebookClient:
 
 
     def is_route_ready(self, ns: str, name: str) -> bool:
-        """Service 엔드포인트와 Istio VirtualService 라우팅 준비 여부.
-        판정용이라 조회 실패도 False(준비 안 됨)로 돌려주되, 어느 단계에서 왜 실패했는지 로그에 남긴다
-        (예: 403이면 WLM ServiceAccount 권한 부족 → notebook-role 적용 필요)"""
-        step = "service"
-        try:
-            self._core.read_namespaced_service(name, ns, _request_timeout=_TIMEOUT)
-            step = "endpointslice"
-            slices = self._discovery.list_namespaced_endpoint_slice(ns,
-                label_selector="kubernetes.io/service-name=" + name, _request_timeout=_TIMEOUT).items
-            if not any(e.conditions and e.conditions.ready for s in slices for e in s.endpoints or []):
-                return False
-            step = "virtualservice"
-            vs = self._custom.get_namespaced_custom_object(**_VIRTUAL_SERVICE_GVR.kwargs(ns, f"notebook-{ns}-{name}"),
-                                                           _request_timeout=_TIMEOUT)
-            path = f"/notebook/{ns}/{name}/"
-            return bool(vs.get("spec", {}).get("gateways")) and any(
-                m.get("uri", {}).get("prefix") == path for h in vs.get("spec", {}).get("http", []) for m in h.get("match", []))
-        except ApiException as e:
-            logger.warning("notebook route check failed: %s/%s step=%s status=%s", ns, name, step, e.status)
+        """브라우저 접속 경로가 준비됐는지: Service → 준비된 엔드포인트 → Istio VirtualService 라우팅 순으로 확인.
+        판정용이라 단계마다 조회 실패도 False로 돌려주고 원인만 로그에 남긴다 (_route_check_step)"""
+        if not self._exists_service(ns, name):
             return False
-        except Exception as e:
-            logger.warning("notebook route check failed: %s/%s step=%s error=%s", ns, name, step, type(e).__name__)
+        if not self._exists_ready_endpoint(ns, name):
             return False
+        return self._exists_virtual_service_route(ns, name)
 
 
-    # ───────── PVC / Pod ─────────
+    @_route_check_step("service")
+    def _exists_service(self, ns: str, name: str) -> bool:
+        """notebook-controller가 만든 Service (이름은 Notebook 이름과 같음). 없으면 404 → False"""
+        self._core.read_namespaced_service(name, ns, _request_timeout=_REQUEST_TIMEOUT_SECONDS)
+        return True
+
+
+    @_route_check_step("endpointslice")
+    def _exists_ready_endpoint(self, ns: str, name: str) -> bool:
+        """Service 뒤에 트래픽을 받을 준비가 된 Pod 엔드포인트가 있는지"""
+        slices = self._discovery.list_namespaced_endpoint_slice(ns, label_selector=f"kubernetes.io/service-name={name}",
+                                                                _request_timeout=_REQUEST_TIMEOUT_SECONDS).items
+        return any(_is_endpoint_ready(endpoint) for endpoint_slice in slices for endpoint in endpoint_slice.endpoints or [])
+
+
+    @_route_check_step("virtualservice")
+    def _exists_virtual_service_route(self, ns: str, name: str) -> bool:
+        """notebook-controller가 만든 VirtualService(notebook-{ns}-{name})가 /notebook/{ns}/{name}/ 경로를 라우팅하는지"""
+        virtual_service = self._custom.get_namespaced_custom_object(**_VIRTUAL_SERVICE_GVR.kwargs(ns, f"notebook-{ns}-{name}"),
+                                                                    _request_timeout=_REQUEST_TIMEOUT_SECONDS)
+        return _routes_path(virtual_service, notebook_prefix(ns, name) + "/")
+
 
     @_wrap_notebook_error
     def read_pvc(self, ns: str, name: str) -> NotebookPvc | None:
         """PVC 조회. 없으면 None"""
-        raw = _or_none(self._core.read_namespaced_persistent_volume_claim, name, ns, _request_timeout=_TIMEOUT)
+        raw = _or_none(self._core.read_namespaced_persistent_volume_claim, name, ns, _request_timeout=_REQUEST_TIMEOUT_SECONDS)
         return None if raw is None else NotebookPvc(raw)
 
 
     @_wrap_notebook_error
-    def list_wlm_pvcs(self, ns: str) -> list:
+    def list_wlm_pvcs(self, ns: str) -> list[V1PersistentVolumeClaim]:
         """WLM이 만든(NOTEBOOK_LABEL이 붙은) PVC 목록"""
         return self._core.list_namespaced_persistent_volume_claim(ns, label_selector=NOTEBOOK_LABEL,
-            _request_timeout=_TIMEOUT).items
+            _request_timeout=_REQUEST_TIMEOUT_SECONDS).items
 
 
     @_wrap_notebook_error
     def mounted_pvc_names(self, ns: str) -> set[str]:
         """namespace의 Pod가 지금 마운트하고 있는 PVC 이름들 (WLM 외 Pod 포함)"""
-        names = set()
-        for pod in self._core.list_namespaced_pod(ns, _request_timeout=_TIMEOUT).items:
-            for v in pod.spec.volumes or []:
-                if v.persistent_volume_claim:
-                    names.add(v.persistent_volume_claim.claim_name)
-        return names
+        pods = self._core.list_namespaced_pod(ns, _request_timeout=_REQUEST_TIMEOUT_SECONDS).items
+        return {volume.persistent_volume_claim.claim_name
+                for pod in pods for volume in pod.spec.volumes or [] if volume.persistent_volume_claim}
 
 
     @_wrap_notebook_error
@@ -312,8 +255,6 @@ class NotebookClient:
         """PVC 삭제 요청. 이미 없으면 무시. 보호 finalizer 때문에 바로 사라지지 않을 수 있다(조회로 확인)"""
         _or_none(self._core.delete_namespaced_persistent_volume_claim, name, ns)
 
-
-    # ───────── Secret ─────────
 
     @_wrap_notebook_error
     def read_secret(self, ns: str, name: str) -> GitCredentialSecret | None:
@@ -334,14 +275,27 @@ class NotebookClient:
         _or_none(self._core.delete_namespaced_secret, name, ns)
 
 
-    # ───────── ConfigMap ─────────
-
     @_wrap_notebook_error
-    def read_config_map(self, ns: str, name: str):
+    def read_config_map(self, ns: str, name: str) -> V1ConfigMap:
         """ConfigMap 조회 (이미지 카탈로그용). 없으면 오류"""
         return self._core.read_namespaced_config_map(name, ns)
 
 
     @_wrap_notebook_error
-    def list_config_maps(self, ns: str, label_selector: str) -> list:
+    def list_config_maps(self, ns: str, label_selector: str) -> list[V1ConfigMap]:
+        """label selector에 맞는 ConfigMap 목록 (이미지 카탈로그용)"""
         return self._core.list_namespaced_config_map(ns, label_selector=label_selector).items
+
+
+def _is_endpoint_ready(endpoint: V1Endpoint) -> bool:
+    if not endpoint.conditions:
+        return False
+    return bool(endpoint.conditions.ready)
+
+
+def _routes_path(virtual_service: dict, path: str) -> bool:
+    """VirtualService가 게이트웨이에 붙어 있고 path prefix를 라우팅하는지"""
+    spec = virtual_service.get("spec", {})
+    if not spec.get("gateways"):
+        return False
+    return any(match.get("uri", {}).get("prefix") == path for http in spec.get("http", []) for match in http.get("match", []))

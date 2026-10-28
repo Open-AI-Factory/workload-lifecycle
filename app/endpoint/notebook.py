@@ -7,7 +7,7 @@ from app.notebook.model import Notebook
 from app.notebook.schema import Create, Preview, Delete, Launch, NotebookDetail, NotebookError, NotebookRepositorySummary, NotebookVolumeSummary
 from app.notebook.service import action, create, get_notebook, read, prepare
 from app.notebook.catalog import images
-from app.notebook.client import manifest
+from app.notebook.manifest import notebook_cr_manifest
 from app.notebook.workspace import workspace_resolver
 from app.notebook.enums import NotebookDesiredState, NotebookOperation, NotebookState
 
@@ -50,7 +50,7 @@ def preview(body: Preview):
     with session_factory() as db:
         validate_volumes(db, workspace.namespace, spec)
     return {"notebookId": name, "workspaceId": workspace.workspace_id,
-            "manifest": manifest(name, workspace.namespace, spec, config.NOTEBOOK_GIT_IMAGE)}
+            "manifest": notebook_cr_manifest(name, workspace.namespace, spec, config.NOTEBOOK_GIT_IMAGE)}
 
 
 @notebook_router.get("/notebooks", response_model=list[NotebookDetail], response_model_exclude_unset=True,

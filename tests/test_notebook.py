@@ -12,7 +12,7 @@ os.environ.update(ENV="prod", DB_HOST="localhost", DB_USER_NAME="test", DB_PASSW
 
 from pydantic import ValidationError
 from app.notebook.schema import Create, Resources, Git
-from app.notebook.client import manifest
+from app.notebook.manifest import notebook_cr_manifest
 from app.notebook.reconcile import reconcile
 from app.notebook.cr import NotebookCR
 from app.notebook.pods import NotebookPods
@@ -59,7 +59,7 @@ class NotebookTests(unittest.TestCase):
         s = spec()
         s["resources"]["gpu"] = 2
         s["git"]["credentialSecret"] = "git-secret"
-        pod = manifest("nb-test", "test", s, "git-image")["spec"]["template"]["spec"]
+        pod = notebook_cr_manifest("nb-test", "test", s, "git-image")["spec"]["template"]["spec"]
         self.assertEqual(pod["containers"][0]["resources"]["limits"]["nvidia.com/gpu"], "2")
         self.assertFalse(any(m["name"] == "git-auth" for m in pod["containers"][0]["volumeMounts"]))
         self.assertIn('if [ -d "$target/.git" ]; then', pod["initContainers"][0]["command"][2])
