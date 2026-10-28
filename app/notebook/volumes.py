@@ -115,21 +115,21 @@ def validate_volumes(db, namespace, spec, client=None):
         if names & client.mounted_pvc_names(namespace):
             raise HTTPException(409, "PVC_IN_USE")
         for volume in spec["volumes"]:
-            _check_requested_volume(volume, client.read_pvc(namespace, volume["name"]))
+            _validate_requested_volume(volume, client.read_pvc(namespace, volume["name"]))
     except HTTPException:
         raise
     except Exception:
         raise HTTPException(503, "PVC_VALIDATION_UNAVAILABLE") from None
 
 
-def _check_requested_volume(volume: dict, pvc: NotebookPvc | None) -> None:
+def _validate_requested_volume(volume: dict, pvc: NotebookPvc | None) -> None:
     if volume["source"] == ResourceSource.NEW:
-        _check_new_volume(pvc)
+        _validate_new_volume(pvc)
         return
-    _check_existing_volume(pvc)
+    _validate_existing_volume(pvc)
 
 
-def _check_new_volume(pvc: NotebookPvc | None) -> None:
+def _validate_new_volume(pvc: NotebookPvc | None) -> None:
     """NEW: 같은 이름의 PVC가 없어야 한다 (실제 생성은 reconcile에서)"""
     if pvc is None:
         return
@@ -138,7 +138,7 @@ def _check_new_volume(pvc: NotebookPvc | None) -> None:
     raise HTTPException(409, "PVC_ALREADY_EXISTS")
 
 
-def _check_existing_volume(pvc: NotebookPvc | None) -> None:
+def _validate_existing_volume(pvc: NotebookPvc | None) -> None:
     """EXISTING: WLM이 만든, 삭제 중이 아닌 PVC가 있어야 재사용할 수 있다"""
     if pvc is None:
         raise HTTPException(404, "PVC_NOT_FOUND")

@@ -11,7 +11,7 @@ from app.notebook.model import Notebook
 from app.notebook.pvc import NotebookPvc
 
 
-def check_git_secret(row: Notebook, client: NotebookClient) -> None:
+def validate_git_secret(row: Notebook, client: NotebookClient) -> None:
     """provision이 만든 Git Secret이 이 Notebook 것이고 askpass 스크립트가 있는지 확인 (Notebook CR 생성 직전)"""
     secret_name = (row.spec.get("git") or {}).get("credentialSecret")
     if not secret_name:
@@ -36,7 +36,7 @@ def _ensure_volume(row: Notebook, client: NotebookClient, volume: dict) -> None:
     if volume["source"] == ResourceSource.NEW:
         _ensure_new_pvc(row, client, volume, pvc)
         return
-    _check_existing_pvc(pvc)
+    _validate_existing_pvc(pvc)
 
 
 def _ensure_new_pvc(row: Notebook, client: NotebookClient, volume: dict, pvc: NotebookPvc | None) -> None:
@@ -50,7 +50,7 @@ def _ensure_new_pvc(row: Notebook, client: NotebookClient, volume: dict, pvc: No
         raise NotebookOperationError("PVC_ALREADY_EXISTS")
 
 
-def _check_existing_pvc(pvc: NotebookPvc | None) -> None:
+def _validate_existing_pvc(pvc: NotebookPvc | None) -> None:
     """EXISTING: WLM이 만든, 삭제 중이 아닌 PVC가 있어야 재사용할 수 있다"""
     if pvc is None:
         raise NotebookOperationError("PVC_NOT_FOUND")
@@ -81,7 +81,7 @@ def delete_volumes(row: Notebook, client: NotebookClient) -> list[str]:
     pvcs = _find_pvcs_to_delete(row, client)
     if not pvcs:
         return []
-    _check_deletable(pvcs, client.mounted_pvc_names(row.namespace))
+    _validate_deletable(pvcs, client.mounted_pvc_names(row.namespace))
     _request_deletion(row, client, pvcs)
     return [pvc.name for pvc in pvcs]
 
@@ -96,7 +96,7 @@ def _find_pvcs_to_delete(row: Notebook, client: NotebookClient) -> list[Notebook
     return pvcs
 
 
-def _check_deletable(pvcs: list[NotebookPvc], mounted: set[str]) -> None:
+def _validate_deletable(pvcs: list[NotebookPvc], mounted: set[str]) -> None:
     """WLM이 만든 PVC이고 다른 Pod(WLM 밖 포함)가 쓰고 있지 않아야 삭제한다. 아니면 NotebookOperationError"""
     for pvc in pvcs:
         if not pvc.is_created_by_wlm:

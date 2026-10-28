@@ -10,7 +10,7 @@ from app.notebook.enums import NotebookDesiredState, NotebookOperation, Notebook
 from app.notebook.gitlab import cleanup, provision
 from app.notebook.model import Notebook
 from app.notebook.pods import NotebookPods
-from app.notebook.resources import check_git_secret, delete_volumes, ensure_volumes
+from app.notebook.resources import validate_git_secret, delete_volumes, ensure_volumes
 
 
 def reconcile(row: Notebook, client: NotebookClient):
@@ -83,7 +83,7 @@ def _reconcile_create(row: Notebook, client: NotebookClient):
         row.state, row.operation, row.error = NotebookState.FAILED, NotebookOperation.FAILED, "NOTEBOOK_RESOURCE_MISSING"
         return
     provision(row, client)                        # GitLab 저장소·브랜치 보호·토큰·Secret
-    check_git_secret(row, client)
+    validate_git_secret(row, client)
     ensure_volumes(row, client)
     client.create_notebook_cr(row.namespace, row.id, row.spec, config.NOTEBOOK_GIT_IMAGE)
 

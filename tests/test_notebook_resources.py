@@ -6,7 +6,7 @@ from unittest.mock import Mock
 from app.notebook.errors import NotebookOperationError
 from app.notebook.git_secret import GitCredentialSecret
 from app.notebook.pvc import NotebookPvc
-from app.notebook.resources import check_git_secret, delete_volumes, ensure_volumes
+from app.notebook.resources import validate_git_secret, delete_volumes, ensure_volumes
 
 
 def pvc(owner=None, deleting=None, name="data"):
@@ -77,14 +77,14 @@ class GitSecretTests(unittest.TestCase):
                                  (secret("nb", {}), "GIT_CREDENTIAL_INVALID")]:
             client.read_secret.return_value = found
             with self.assertRaises(NotebookOperationError) as caught:
-                check_git_secret(r, client)
+                validate_git_secret(r, client)
             self.assertEqual(caught.exception.code, expected)
         client.read_secret.return_value = secret("nb", {"askpass": "x"})
-        check_git_secret(r, client)
+        validate_git_secret(r, client)
 
     def test_no_git_is_noop(self):
         client = Mock()
-        check_git_secret(row([]), client)
+        validate_git_secret(row([]), client)
         client.read_secret.assert_not_called()
 
 

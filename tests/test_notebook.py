@@ -287,7 +287,7 @@ class NotebookTests(unittest.TestCase):
         client.get_notebook_cr.return_value = None
         events = []
         with patch("app.notebook.reconcile.provision", side_effect=lambda *a: events.append("git")) as provision, \
-                patch("app.notebook.reconcile.check_git_secret", side_effect=lambda *a: events.append("secret")), \
+                patch("app.notebook.reconcile.validate_git_secret", side_effect=lambda *a: events.append("secret")), \
                 patch("app.notebook.reconcile.ensure_volumes", side_effect=lambda *a: events.append("pvc")):
             client.create_notebook_cr.side_effect = lambda *a: events.append("cr")
             reconcile(r, client)

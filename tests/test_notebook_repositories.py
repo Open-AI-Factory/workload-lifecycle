@@ -8,7 +8,8 @@ from fastapi.testclient import TestClient
 
 from app.core.config import config
 from app.gitlab.client import GitLabClient, GitLabError
-from app.notebook.repositories import check_repository, ensure_repository_free, list_repositories, lock_repository
+from app.notebook.gitlab_project import GitLabProject
+from app.notebook.repositories import RepositoryLinks, find_repository, validate_repository, validate_repository_free, list_repositories, lock_repository
 from app.notebook.schema import Create
 from app.endpoint.notebook import notebook_router
 
@@ -90,7 +91,7 @@ class OneNotebookPerRepositoryTests(unittest.TestCase):
 
     def check(self, notebooks, path, project_id=None):
         self.db.scalars.return_value.all.return_value = list(notebooks)
-        ensure_repository_free(self.db, path, project_id)
+        validate_repository_free(self.db, path, project_id)
 
     def test_free_repository_passes(self):
         self.check([notebook("nb-a", "default/other")], "default/training")
@@ -134,22 +135,17 @@ class OneNotebookPerRepositoryTests(unittest.TestCase):
         db.add.assert_not_called()
 
 
-class CheckRepositoryTests(unittest.TestCase):
-    def check(self, source, project):
-        gl = Mock()
-        gl.find_project.return_value = project
-        return check_repository(source, "repo", "default", gitlab=gl)
-
-    def test_new_free_name_returns_none(self):
-        self.assertIsNone(self.check("NEW", None))
+class ValidateRepositoryTests(unittest.TestCase):
+    def test_new_free_name_passes(self):
+        validate_repository("NEW", None)
 
     def test_new_taken_name_conflict(self):
         with self.assertRaises(HTTPException) as caught:
-            self.check("NEW", project(1, "default/repo"))
+            validate_repository("NEW", GitLabProject(project(1, "default/repo")))
         self.assertEqual((caught.exception.status_code, caught.exception.detail), (409, "GIT_REPOSITORY_ALREADY_EXISTS"))
 
-    def test_existing_returns_project(self):
-        self.assertEqual(self.check("EXISTING", project(1, "default/repo"))["id"], 1)
+    def test_existing_usable_passes(self):
+        validate_repository("EXISTING", GitLabProject(project(1, "default/repo")))
 
     def test_existing_rejections(self):
         for p, status, code in [(None, 404, "GIT_REPOSITORY_NOT_FOUND"),
@@ -157,8 +153,25 @@ class CheckRepositoryTests(unittest.TestCase):
                                 (project(1, "default/repo", marked_for_deletion_at="2026-10-14"), 400, "GIT_REPOSITORY_NOT_ALLOWED"),
                                 (project(1, "default/repo", default_branch=None), 409, "GIT_REPOSITORY_EMPTY")]:
             with self.assertRaises(HTTPException) as caught:
-                self.check("EXISTING", p)
+                validate_repository("EXISTING", None if p is None else GitLabProject(p))
             self.assertEqual((caught.exception.status_code, caught.exception.detail), (status, code))
+
+
+class FindRepositoryTests(unittest.TestCase):
+    def test_returns_project_or_none(self):
+        gl = Mock()
+        gl.find_project.return_value = None
+        self.assertIsNone(find_repository("default/repo", gitlab=gl))
+        gl.find_project.assert_called_once_with("default/repo")
+        gl.find_project.return_value = project(1, "default/repo")
+        self.assertEqual(find_repository("default/repo", gitlab=gl).id, 1)
+
+    def test_gitlab_failure_is_unavailable(self):
+        gl = Mock()
+        gl.find_project.side_effect = GitLabError("GITLAB_CONNECTION_FAILED")
+        with self.assertRaises(HTTPException) as caught:
+            find_repository("default/repo", gitlab=gl)
+        self.assertEqual((caught.exception.status_code, caught.exception.detail), (503, "GITLAB_UNAVAILABLE"))
 
 
 class GitLabClientListTests(unittest.TestCase):
@@ -254,6 +267,15 @@ class RepositoryEndpointTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()[0]["projectName"], "free")
         self.assertEqual(listing.call_args.args[1], "fr")
+
+
+class RepositoryLinksTests(unittest.TestCase):
+    def test_finds_by_project_id_first_then_case_insensitive_path(self):
+        links = RepositoryLinks(by_path={"default/repo": "nb-path"}, by_id={7: "nb-id"})
+        self.assertEqual(links.notebook_of("default/renamed", 7), "nb-id")    # 이름이 바뀐 저장소도 ID로 찾음
+        self.assertEqual(links.notebook_of("Default/Repo", 8), "nb-path")
+        self.assertEqual(links.notebook_of("default/repo"), "nb-path")
+        self.assertIsNone(links.notebook_of("default/other", 8))
 
 
 if __name__ == "__main__":

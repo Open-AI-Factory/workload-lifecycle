@@ -352,7 +352,7 @@ class GitLabWorkflowTests(unittest.TestCase):
         client.create_notebook_cr.side_effect = lambda *a: events.append("notebook")
         # Secret·PVC 규칙 자체는 test_notebook_resources에서 검증
         with patch("app.notebook.gitlab.GitLabClient", return_value=api), \
-                patch("app.notebook.reconcile.check_git_secret"), patch("app.notebook.reconcile.ensure_volumes"):
+                patch("app.notebook.reconcile.validate_git_secret"), patch("app.notebook.reconcile.ensure_volumes"):
             reconcile(row, client)
         self.assertEqual(events, ["group", "project", "token", "secret", "notebook"])
         self.assertEqual(client.create_notebook_cr.call_args.args[2]["git"]["projectId"], 7)
@@ -372,6 +372,25 @@ class GitLabWorkflowTests(unittest.TestCase):
         cleanup(row, client, api)
         api.ensure_project.assert_called_once_with("default/training", False)
         api.revoke_named_tokens.assert_called_once_with(7, row.id)
+
+    def test_cleanup_revokes_by_name_when_secret_token_info_is_broken(self):
+        row, client, api = self.row(), Mock(), self.provision_api()
+        client.read_secret.return_value = self.secret(row, token_id="not-a-number")
+        cleanup(row, client, api)
+        api.revoke.assert_not_called()                                 # 토큰 ID를 알 수 없음
+        api.revoke_named_tokens.assert_called_once_with(7, row.id)     # 프로젝트는 Secret 라벨에서
+        client.delete_secret.assert_called_once_with(row.namespace, "nb-git")
+
+    def test_cleanup_secret_of_other_notebook_is_untouched(self):
+        row, client, api = self.row(), Mock(), self.provision_api()
+        other = self.row()
+        other.id = "nb-other"
+        client.read_secret.return_value = self.secret(other)
+        with self.assertRaises(NotebookOperationError) as caught:
+            cleanup(row, client, api)
+        self.assertEqual(caught.exception.code, "GIT_CREDENTIAL_ACCESS_DENIED")
+        api.revoke_named_tokens.assert_not_called()
+        client.delete_secret.assert_not_called()
 
     def test_cleanup_secret_read_failure_does_not_revoke(self):
         row, client, api = self.row(), Mock(), self.provision_api()

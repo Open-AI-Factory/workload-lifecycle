@@ -6,7 +6,7 @@ Notebook CR을 받은 notebook-controller가 StatefulSet·Service·VirtualServic
 import json
 
 from app.notebook.enums import Ide, VolumeKind
-from app.notebook.git_secret import ASKPASS_KEY
+from app.notebook.git_secret import ASKPASS_KEY, GIT_AUTH_DIR
 from app.notebook.labels import NOTEBOOK_LABEL
 
 # Kubeflow 노트북 이미지가 여는 포트. notebook-controller가 이 포트로 Service를 만든다
@@ -19,8 +19,7 @@ _READ_ONLY_ACCESS_MODE = "ReadOnlyMany"
 
 # Git 인증 Secret(GitCredentialSecret)을 마운트하는 볼륨·경로. askpass 스크립트가 같은 디렉터리의 token 파일을 읽는다
 _GIT_AUTH_VOLUME = "git-auth"
-_GIT_AUTH_DIR = "/git-auth"
-_GIT_ASKPASS_PATH = f"{_GIT_AUTH_DIR}/{ASKPASS_KEY}"
+_GIT_ASKPASS_PATH = f"{GIT_AUTH_DIR}/{ASKPASS_KEY}"
 _GIT_AUTH_FILE_MODE = 0o550   # 소유자·그룹 읽기·실행 (askpass 스크립트 실행)
 # clone init container에서 Workspace 볼륨을 마운트하는 경로 (_CLONE_SCRIPT 안의 /workspace와 같아야 함)
 _CLONE_WORKSPACE_DIR = "/workspace"
@@ -169,7 +168,7 @@ def _git_auth_volume(secret_name: str) -> dict:
 
 
 def _git_auth_mount() -> dict:
-    return {"name": _GIT_AUTH_VOLUME, "mountPath": _GIT_AUTH_DIR, "readOnly": True}
+    return {"name": _GIT_AUTH_VOLUME, "mountPath": GIT_AUTH_DIR, "readOnly": True}
 
 
 def _has_git_secret(git: dict) -> bool:

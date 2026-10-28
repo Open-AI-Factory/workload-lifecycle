@@ -1,8 +1,9 @@
-"""Notebook별 Git 인증 Secret 조회 결과.
+"""Notebook별 Git 인증 Secret의 구조(라벨·annotation·data 키)와 조회 결과.
 
-provision이 GitLab 프로젝트 액세스 토큰을 발급해 이 Secret에 담고, Notebook Pod는 askpass 스크립트로 읽어 쓴다.
+provision이 GitLab 프로젝트 액세스 토큰을 발급해 이 Secret에 담고(git_secret_manifest),
+Notebook Pod는 GIT_AUTH_DIR에 마운트된 askpass 스크립트로 토큰을 읽어 쓴다.
 쿠버네티스 Secret 객체에서 소유 Notebook·GitLab 프로젝트(라벨), 토큰 ID·만료일(annotation),
-들어 있는 키(data)를 읽는 일은 이 클래스에서만 한다. NotebookPvc(pvc.py)와 같은 방식이다.
+들어 있는 키(data)를 읽는 일은 GitCredentialSecret에서만 한다. NotebookPvc(pvc.py)와 같은 방식이다.
 """
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -16,9 +17,18 @@ GITLAB_PROJECT_LABEL = "gitlab-project"
 # annotation: 폐기(revoke)할 때 쓰는 토큰 ID와 만료일(YYYY-MM-DD)
 TOKEN_ID_ANNOTATION = "gitlab-token-id"
 TOKEN_EXPIRES_AT_ANNOTATION = "gitlab-token-expires-at"
-# data 키: Pod에 같은 이름의 파일로 마운트된다 (/git-auth/askpass, /git-auth/token)
+# data 키: Pod의 GIT_AUTH_DIR에 같은 이름의 파일로 마운트된다 (/git-auth/askpass, /git-auth/token)
 ASKPASS_KEY = "askpass"
 TOKEN_KEY = "token"
+GIT_AUTH_DIR = "/git-auth"
+# git이 사용자 이름·비밀번호를 물을 때 실행하는 스크립트 (GIT_ASKPASS). 비밀번호로 마운트된 토큰 파일을 돌려준다
+ASKPASS_SCRIPT = f'''#!/bin/sh
+case "$1" in
+  *Username*) printf '%s\\n' oauth2 ;;
+  *Password*) cat {GIT_AUTH_DIR}/{TOKEN_KEY} ;;
+  *) exit 1 ;;
+esac
+'''
 
 
 @dataclass(frozen=True)
@@ -97,3 +107,12 @@ def _positive_int(value: str | None) -> int | None:
     if number == 0:
         return None
     return number
+
+
+def git_secret_manifest(name: str, notebook_id: str, project_id: int, token: dict) -> dict:
+    """GitLab 프로젝트 액세스 토큰(id·token·expires_at)을 담은 Secret 본문"""
+    return {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+            "metadata": {"name": name,
+                         "labels": {NOTEBOOK_LABEL: notebook_id, GITLAB_PROJECT_LABEL: str(project_id)},
+                         "annotations": {TOKEN_ID_ANNOTATION: str(token["id"]), TOKEN_EXPIRES_AT_ANNOTATION: token["expires_at"]}},
+            "stringData": {ASKPASS_KEY: ASKPASS_SCRIPT, TOKEN_KEY: token["token"]}}
