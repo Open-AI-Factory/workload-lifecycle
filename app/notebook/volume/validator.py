@@ -11,7 +11,7 @@ from app.notebook.volume.pvc import NotebookPvc
 
 
 def validate_not_assigned(names: set[str], assigned: set[str]) -> None:
-    """삭제되지 않은 다른 Notebook(중지 포함)에 할당된 PVC는 쓸 수 없다"""
+    """다른 Notebook(중지 포함)에 할당된 PVC는 쓸 수 없다. assigned는 WLM 기록 또는 Notebook CR이 참조하는 PVC 이름"""
     if names & assigned:
         raise HTTPException(409, "PVC_ALREADY_ASSIGNED")
 
@@ -46,6 +46,19 @@ def validate_reusable_pvc(pvc: NotebookPvc | None) -> None:
         raise NotebookOperationError("PVC_TERMINATING")
     if not pvc.is_created_by_wlm:
         raise NotebookOperationError("PVC_ACCESS_DENIED")
+
+
+def validate_pvc_not_assigned(pvc: NotebookPvc, notebook_pvc_names: set[str]) -> None:
+    """reconcile 생성: 다른 Notebook CR(정지 포함)이 참조하는 PVC는 쓰지 않는다"""
+    if pvc.name in notebook_pvc_names:
+        raise NotebookOperationError("PVC_ALREADY_ASSIGNED")
+
+
+def validate_pvc_not_mounted(pvc: NotebookPvc, mounted: set[str]) -> None:
+    """reconcile 생성: 요청 검증 이후 WLM 밖 Pod가 같은 PVC를 마운트했으면 쓰지 않는다
+    (RWO는 다른 노드면 Multi-Attach로 Pod가 멈추고, 같은 노드면 두 Pod가 함께 쓰게 된다)"""
+    if pvc.name in mounted:
+        raise NotebookOperationError("PVC_IN_USE")
 
 
 def validate_deletable(pvcs: list[NotebookPvc], mounted: set[str]) -> None:

@@ -95,6 +95,23 @@ class NotebookCRTests(unittest.TestCase):
         self.assertEqual(NotebookCR({"metadata": {"annotations": {"a": "b"}}}).annotations, {"a": "b"})
 
 
+class NotebookPvcReferenceTests(unittest.TestCase):
+    def test_cr_template_pvc_names(self):
+        raw = {"spec": {"template": {"spec": {"volumes": [{"name": "code", "persistentVolumeClaim": {"claimName": "code"}},
+                                                          {"name": "shm", "emptyDir": {}}]}}}}
+        self.assertEqual(NotebookCR(raw).pvc_names, {"code"})
+        self.assertEqual(NotebookCR({}).pvc_names, set())
+
+    def test_notebook_pvc_names_includes_stopped_notebooks(self):
+        client = make_client()
+        stopped = {"metadata": {"annotations": {STOP: "now"}},
+                   "spec": {"template": {"spec": {"volumes": [{"persistentVolumeClaim": {"claimName": "code"}}]}}}}
+        external = {"spec": {"template": {"spec": {"volumes": [{"persistentVolumeClaim": {"claimName": "data"}}]}}}}
+        client._custom.list_namespaced_custom_object.return_value = {"items": [stopped, external]}
+        self.assertEqual(client.notebook_pvc_names("ns"), {"code", "data"})
+        self.assertEqual(client._custom.list_namespaced_custom_object.call_args.kwargs["plural"], "notebooks")
+
+
 class NotebookCommandTests(unittest.TestCase):
     """명령 메서드는 반환값이 없고 멱등이다 (이미 있음 409·이미 없음 404는 성공으로 봄)"""
     def setUp(self):

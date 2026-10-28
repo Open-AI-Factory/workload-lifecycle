@@ -3,17 +3,29 @@
 규칙 판단은 validator, PVC 본문은 pvc.pvc_manifest에 있고 여기는 조회·생성·삭제 흐름만 둔다.
 규칙 위반은 NotebookOperationError(code)로 알리며 code가 그대로 reasonCode가 된다.
 """
+from dataclasses import dataclass
+
 from app.notebook.enums import ResourceSource, VolumePolicy
 from app.notebook.k8s.client import NotebookClient
 from app.notebook.model import Notebook
 from app.notebook.volume.pvc import NotebookPvc, pvc_manifest
-from app.notebook.volume.validator import validate_deletable, validate_pvc_created_by, validate_reusable_pvc
+from app.notebook.volume.validator import (validate_deletable, validate_pvc_created_by, validate_pvc_not_assigned,
+                                           validate_pvc_not_mounted, validate_reusable_pvc)
+
+
+@dataclass(frozen=True)
+class _PvcsInUse:
+    """생성 reconcile 시점에 다른 Notebook이 쓰는 PVC 이름 (한 번 조회해서 볼륨마다 같이 쓴다)"""
+    notebook_pvc_names: set[str]   # Notebook CR(중지 포함)이 참조
+    mounted_pvc_names: set[str]    # Pod가 마운트 중
 
 
 def ensure_volumes(row: Notebook, client: NotebookClient) -> None:
-    """Notebook CR 생성 전에 PVC를 준비한다. NEW는 없으면 만들고, EXISTING은 재사용해도 되는지 확인"""
+    """Notebook CR 생성 전에 PVC를 준비한다. NEW는 없으면 만들고, 이미 있는 PVC는 재사용해도 되는지 확인.
+    이 시점에는 이 Notebook의 CR·Pod가 없으므로, PVC를 참조·마운트하는 것은 모두 다른 Notebook·Pod다"""
+    in_use = _PvcsInUse(client.notebook_pvc_names(row.namespace), client.mounted_pvc_names(row.namespace))
     for volume in row.spec["volumes"]:
-        _ensure_volume(row, client, volume)
+        _ensure_volume(row, client, volume, in_use)
 
 
 def delete_volumes(row: Notebook, client: NotebookClient) -> list[str]:
@@ -27,20 +39,28 @@ def delete_volumes(row: Notebook, client: NotebookClient) -> list[str]:
     return [pvc.name for pvc in pvcs]
 
 
-def _ensure_volume(row: Notebook, client: NotebookClient, volume: dict) -> None:
+def _ensure_volume(row: Notebook, client: NotebookClient, volume: dict, in_use: _PvcsInUse) -> None:
     pvc = client.read_pvc(row.namespace, volume["name"])
     if volume["source"] == ResourceSource.NEW:
-        _ensure_new_pvc(row, client, volume, pvc)
+        _ensure_new_pvc(row, client, volume, pvc, in_use)
         return
     validate_reusable_pvc(pvc)
+    _validate_not_in_use(pvc, in_use)
 
 
-def _ensure_new_pvc(row: Notebook, client: NotebookClient, volume: dict, pvc: NotebookPvc | None) -> None:
-    """NEW: 없으면 만든다. 이미 있으면 이전 주기에 이 Notebook이 만든 것이어야 한다"""
+def _ensure_new_pvc(row: Notebook, client: NotebookClient, volume: dict, pvc: NotebookPvc | None,
+                    in_use: _PvcsInUse) -> None:
+    """NEW: 없으면 만든다. 이미 있으면 이전 주기에 이 Notebook이 만든 것이어야 하고, 다른 Notebook·Pod가 쓰지 않아야 한다"""
     if pvc is None:
         client.create_pvc(row.namespace, pvc_manifest(volume, row.id))
         return
     validate_pvc_created_by(pvc, row.id)
+    _validate_not_in_use(pvc, in_use)
+
+
+def _validate_not_in_use(pvc: NotebookPvc, in_use: _PvcsInUse) -> None:
+    validate_pvc_not_assigned(pvc, in_use.notebook_pvc_names)
+    validate_pvc_not_mounted(pvc, in_use.mounted_pvc_names)
 
 
 def _find_pvcs_to_delete(row: Notebook, client: NotebookClient) -> list[NotebookPvc]:

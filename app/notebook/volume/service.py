@@ -15,9 +15,10 @@ def list_volumes(db, workspace: WorkspaceContext, client: NotebookClient | None 
     assignments = find_pvc_assignments(db, workspace.namespace, workspace.workspace_id)
     client = _cluster_client(client)
     pvcs = _list_wlm_pvcs(client, workspace.namespace)
+    notebook_pvc_names = _notebook_pvc_names(client, workspace.namespace)
     mounted = _mounted_pvc_names(client, workspace.namespace)
     is_default_workspace = workspace.workspace_id == config.NOTEBOOK_DEFAULT_WORKSPACE_ID
-    summaries = [to_volume_summary(pvc, workspace.namespace, assignments, pvc.name in mounted)
+    summaries = [to_volume_summary(pvc, workspace.namespace, assignments, pvc.name in notebook_pvc_names, pvc.name in mounted)
                  for pvc in pvcs if _is_listed(pvc, assignments, is_default_workspace)]
     return sorted(summaries, key=lambda summary: summary["name"])
 
@@ -42,6 +43,12 @@ def _list_wlm_pvcs(client: NotebookClient, namespace: str) -> list[NotebookPvc]:
 
 
 @unavailable_as_503("PVC_LIST_UNAVAILABLE")
+def _notebook_pvc_names(client: NotebookClient, namespace: str) -> set[str]:
+    """Notebook CR(정지된 것 포함)이 참조하는 PVC 이름. 정지된 Notebook은 Pod가 없어도 CR로 할당 여부를 안다"""
+    return client.notebook_pvc_names(namespace)
+
+
+@unavailable_as_503("PVC_LIST_UNAVAILABLE")
 def _mounted_pvc_names(client: NotebookClient, namespace: str) -> set[str]:
     """지금 Pod(WLM 밖 포함)가 마운트하고 있는 PVC 이름"""
     return client.mounted_pvc_names(namespace)
@@ -56,8 +63,10 @@ def _is_listed(pvc: NotebookPvc, assignments: PvcAssignments, is_default_workspa
 
 @unavailable_as_503("PVC_VALIDATION_UNAVAILABLE")
 def _validate_against_cluster(namespace: str, volumes: list[dict], names: set[str], client: NotebookClient | None) -> None:
-    """클러스터의 현재 상태로 검증: 마운트 중인 PVC가 없고, 볼륨마다 같은 이름의 PVC가 규칙에 맞아야 한다"""
+    """클러스터의 현재 상태로 검증: 다른 Notebook CR이 참조하거나 Pod가 마운트 중인 PVC가 없고,
+    볼륨마다 같은 이름의 PVC가 규칙에 맞아야 한다"""
     client = client or NotebookClient()
+    validate_not_assigned(names, client.notebook_pvc_names(namespace))
     validate_not_mounted(names, client.mounted_pvc_names(namespace))
     for volume in volumes:
         validate_requested_volume(volume, client.read_pvc(namespace, volume["name"]))

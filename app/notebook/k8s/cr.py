@@ -30,3 +30,11 @@ class NotebookCR:
     def is_deleting(self) -> bool:
         """CR 삭제가 이미 진행 중인지 (deletionTimestamp)"""
         return bool(self.metadata.get("deletionTimestamp"))
+
+    @property
+    def pvc_names(self) -> set[str]:
+        """Pod 템플릿이 마운트하는 PVC 이름. 정지된 Notebook은 Pod가 없어도 CR이 남아 있으므로,
+        이 값으로 정지 상태에서도 PVC가 할당돼 있는지 알 수 있다"""
+        template = (self.raw.get("spec") or {}).get("template") or {}
+        volumes = (template.get("spec") or {}).get("volumes") or []
+        return {volume["persistentVolumeClaim"]["claimName"] for volume in volumes if volume.get("persistentVolumeClaim")}

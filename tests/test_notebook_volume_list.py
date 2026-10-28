@@ -14,7 +14,8 @@ class VolumeListTests(unittest.TestCase):
         self.db,self.client=Mock(),Mock()
         self.ws=WorkspaceContext("default","ns")
         self.db.scalars.return_value.all.return_value=[]
-        self.client.mounted_pvc_names.return_value=set()
+        self.client.mounted_pvc_names.return_value = set()
+        self.client.notebook_pvc_names.return_value = set()
         self.pvc=S(metadata=S(name="code",labels={"wlm-notebook":"nb-old"},deletion_timestamp=None),
                    status=S(phase="Bound",capacity={"storage":"10Gi"}),
                    spec=S(resources=S(requests={"storage":"10Gi"}),storage_class_name="rook-ceph-block",access_modes=["ReadWriteOnce"]))
@@ -43,6 +44,12 @@ class VolumeListTests(unittest.TestCase):
     def test_other_workspace_pvc_hidden(self):
         self.db.scalars.return_value.all.return_value=[S(id="nb",workspace_id="research",state="DELETED",spec={"volumes":[{"name":"code","kind":"WORKSPACE"}]})]
         self.assertEqual(self.listing(),[])
+
+    def test_pvc_referenced_by_stopped_notebook_cr_not_reusable(self):
+        self.client.notebook_pvc_names.return_value={"code"}
+        result=self.listing()[0]
+        self.assertEqual((result["reusable"],result["reasonCode"]),(False,"PVC_ALREADY_ASSIGNED"))
+        self.assertEqual(result["assignedNotebookIds"],[])          # 다른 Notebook 이름은 노출하지 않음
 
     def test_unmanaged_mount_blocks_reuse(self):
         self.client.mounted_pvc_names.return_value={"code"}

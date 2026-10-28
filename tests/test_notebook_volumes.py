@@ -13,6 +13,7 @@ class VolumePreflightTests(unittest.TestCase):
         self.db, self.client = Mock(), Mock()
         self.db.scalars.return_value.all.return_value = []
         self.client.mounted_pvc_names.return_value = set()
+        self.client.notebook_pvc_names.return_value = set()
         self.client.read_pvc.return_value = None
         self.spec = {"volumes": [{"name": "code", "source": "NEW"}]}
 
@@ -23,6 +24,11 @@ class VolumePreflightTests(unittest.TestCase):
 
     def test_assigned_even_without_pod(self):
         self.db.scalars.return_value.all.return_value = [S(spec=self.spec)]
+        self.check_error("PVC_ALREADY_ASSIGNED")
+        self.client.mounted_pvc_names.assert_not_called()
+
+    def test_referenced_by_other_notebook_cr(self):
+        self.client.notebook_pvc_names.return_value = {"code"}       # 정지된 Notebook의 CR이 참조 중
         self.check_error("PVC_ALREADY_ASSIGNED")
         self.client.mounted_pvc_names.assert_not_called()
 

@@ -238,6 +238,13 @@ class NotebookClient:
 
 
     @_wrap_notebook_error
+    def notebook_pvc_names(self, ns: str) -> set[str]:
+        """namespace의 Notebook CR(정지된 것 포함)이 참조하는 PVC 이름들"""
+        crs = self._custom.list_namespaced_custom_object(**_NOTEBOOK_GVR.kwargs(ns)).get("items") or []
+        return {name for raw in crs for name in NotebookCR(raw).pvc_names}
+
+
+    @_wrap_notebook_error
     def mounted_pvc_names(self, ns: str) -> set[str]:
         """namespace의 Pod가 지금 마운트하고 있는 PVC 이름들 (WLM 외 Pod 포함)"""
         pods = self._core.list_namespaced_pod(ns, _request_timeout=_REQUEST_TIMEOUT_SECONDS).items
