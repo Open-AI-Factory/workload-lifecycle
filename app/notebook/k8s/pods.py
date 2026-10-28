@@ -1,7 +1,7 @@
 """Notebook Pod 목록 조회 결과.
 
 쿠버네티스 Pod 객체의 상태 판단·변환(Ready 여부, 이름, 상세 API용 conditions)은 이 모듈에서만 하고,
-reconcile은 의미(준비된 Pod가 있는지 등)만 다룬다. CR 하나를 감싸는 NotebookCR(cr.py)과 같은 방식이다.
+reconcile은 의미(준비된 Pod가 있는지 등)만 다룬다. CR 하나를 감싸는 NotebookCR(k8s/cr.py)과 같은 방식이다.
 """
 from dataclasses import dataclass
 from datetime import datetime

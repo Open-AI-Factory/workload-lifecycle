@@ -5,11 +5,11 @@ from unittest.mock import Mock, patch
 from kubernetes.client.exceptions import ApiException
 from kubernetes.config.config_exception import ConfigException
 from app.core.config import config
-from app.notebook.client import NotebookClient
-from app.notebook.cr import STOP, NotebookCR
-from app.notebook.pods import NotebookPods
-from app.notebook.pvc import NotebookPvc
-from app.notebook.client_exception import NotebookApiException, NotebookConnectException
+from app.notebook.k8s.client import NotebookClient
+from app.notebook.k8s.cr import STOP, NotebookCR
+from app.notebook.k8s.pods import NotebookPods
+from app.notebook.volume.pvc import NotebookPvc
+from app.notebook.k8s.exception import NotebookApiException, NotebookConnectException
 
 
 def make_client():
@@ -25,7 +25,7 @@ def pvc(labels=None, deleting=None):
 class ConnectionTests(unittest.TestCase):
     def test_local_uses_token_with_own_api_client(self):
         with patch.object(config, "ENV", "local"), patch.object(config, "K8S_HOST", "https://k8s:6443"), \
-                patch.object(config, "K8S_TOKEN", "t"), patch("app.notebook.client.k8s_config") as k8s_config:
+                patch.object(config, "K8S_TOKEN", "t"), patch("app.notebook.k8s.client.k8s_config") as k8s_config:
             client = NotebookClient()
         cfg = client._core.api_client.configuration
         self.assertEqual(cfg.host, "https://k8s:6443")
@@ -35,12 +35,12 @@ class ConnectionTests(unittest.TestCase):
         self.assertIs(client._core.api_client, client._custom.api_client)
 
     def test_incluster_outside_local(self):
-        with patch.object(config, "ENV", "dev"), patch("app.notebook.client.k8s_config") as k8s_config:
+        with patch.object(config, "ENV", "dev"), patch("app.notebook.k8s.client.k8s_config") as k8s_config:
             NotebookClient()
         k8s_config.load_incluster_config.assert_called_once()
 
     def test_config_failure_is_connect_exception(self):
-        with patch.object(config, "ENV", "dev"), patch("app.notebook.client.k8s_config") as k8s_config:
+        with patch.object(config, "ENV", "dev"), patch("app.notebook.k8s.client.k8s_config") as k8s_config:
             k8s_config.load_incluster_config.side_effect = ConfigException("no service account")
             with self.assertRaises(NotebookConnectException):
                 NotebookClient()
@@ -179,7 +179,7 @@ class RouteCheckTests(unittest.TestCase):
         client = make_client()
         client._core.read_namespaced_service.return_value = S()
         client._discovery.list_namespaced_endpoint_slice.side_effect = ApiException(status=403)
-        with self.assertLogs("app.notebook.client", level="WARNING") as logs:
+        with self.assertLogs("app.notebook.k8s.client", level="WARNING") as logs:
             self.assertFalse(client.is_route_ready("ns", "nb"))
         self.assertIn("step=endpointslice status=403", logs.output[0])
 

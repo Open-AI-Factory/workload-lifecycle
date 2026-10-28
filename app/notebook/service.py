@@ -1,7 +1,7 @@
 """Notebook API 처리 (HTTP 요청 스레드에서 실행).
 
 요청을 검증하고 DB에 목표 상태(desired_state)·작업(operation)을 기록한 뒤 바로 응답한다.
-실제 Kubernetes·GitLab 처리는 worker.py의 백그라운드 스레드가 reconcile.py로 진행한다.
+실제 Kubernetes·GitLab 처리는 reconcile/worker.py의 백그라운드 스레드가 reconcile/reconciler.py로 진행한다.
 """
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -12,7 +12,8 @@ from app.core.config import config
 from app.core.db.session import session_factory
 from app.notebook.model import Notebook
 from app.notebook.workspace import workspace_resolver
-from app.notebook.repositories import find_repository, validate_repository, validate_repository_free, lock_repository, managed_group_path
+from app.notebook.gitlab.service import find_project, managed_group_path, reserve_project
+from app.notebook.gitlab.validator import validate_project
 from app.gitlab.client import GitLabError, token_policy
 from app.notebook.enums import NotebookDesiredState, NotebookOperation, NotebookState, ResourceSource, VolumeKind
 
@@ -69,9 +70,9 @@ def prepare(request, catalog=None, *, validate_git=True):
         level, days = token_policy()
     except GitLabError:
         raise HTTPException(503, "GITLAB_TOKEN_POLICY_NOT_CONFIGURED") from None
-    project = find_repository(f"{group_path}/{git_request.projectName}")
+    project = find_project(f"{group_path}/{git_request.projectName}")
     # NEW: 이미 있으면 409 / EXISTING: 없음 404·보관 400·빈 저장소 409 (생성 요청 시점에 바로 응답)
-    validate_repository(git_request.source, project)
+    validate_project(git_request.source, project)
     git = git_request.model_dump(exclude_none=True)
     if project is not None:
         path = project.full_path   # GitLab의 실제 대소문자 경로
@@ -101,9 +102,8 @@ def create(request):
         from sqlalchemy import text
         db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:ns))"), {"ns": workspace.namespace})
         # 저장소 1개 : Notebook 1개 (같은 저장소 동시 생성은 잠금으로 직렬화)
-        lock_repository(db, spec["git"]["projectPath"])
-        validate_repository_free(db, spec["git"]["projectPath"], spec["git"].get("projectId"))
-        from app.notebook.volumes import validate_volumes
+        reserve_project(db, spec["git"]["projectPath"], spec["git"].get("projectId"))
+        from app.notebook.volume.service import validate_volumes
         validate_volumes(db, workspace.namespace, spec)
         row = Notebook(id=name, namespace=workspace.namespace, workspace_id=workspace.workspace_id, spec=spec, state=NotebookState.PENDING,
                        desired_state=NotebookDesiredState.RUNNING, operation=NotebookOperation.CREATING, policies={}, conditions=[])

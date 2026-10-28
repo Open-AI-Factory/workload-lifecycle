@@ -1,0 +1,76 @@
+"""볼륨(PVC) 규칙 검증. I/O 없이 받은 값만 보고 판단한다 (조회는 service·provisioner가 한다).
+
+- 생성 요청 시점(API): 다른 Notebook 할당·마운트·NEW/EXISTING 규칙 → HTTPException
+- reconcile 시점(provisioner): PVC 준비·삭제 규칙 → NotebookOperationError
+"""
+from fastapi import HTTPException
+
+from app.notebook.enums import ResourceSource
+from app.notebook.exception import NotebookOperationError
+from app.notebook.volume.pvc import NotebookPvc
+
+
+def validate_not_assigned(names: set[str], assigned: set[str]) -> None:
+    """삭제되지 않은 다른 Notebook(중지 포함)에 할당된 PVC는 쓸 수 없다"""
+    if names & assigned:
+        raise HTTPException(409, "PVC_ALREADY_ASSIGNED")
+
+
+def validate_not_mounted(names: set[str], mounted: set[str]) -> None:
+    """지금 Pod(WLM 밖 포함)가 마운트하고 있는 PVC는 쓸 수 없다"""
+    if names & mounted:
+        raise HTTPException(409, "PVC_IN_USE")
+
+
+def validate_requested_volume(volume: dict, pvc: NotebookPvc | None) -> None:
+    """생성 요청의 볼륨 하나. pvc는 같은 이름으로 조회한 결과(없으면 None)"""
+    if volume["source"] == ResourceSource.NEW:
+        _validate_new_volume(pvc)
+        return
+    _validate_existing_volume(pvc)
+
+
+def validate_pvc_created_by(pvc: NotebookPvc, notebook_id: str) -> None:
+    """reconcile NEW: 이미 있는 PVC는 이전 주기에 이 Notebook이 만든 것이어야 한다"""
+    if pvc.is_terminating:
+        raise NotebookOperationError("PVC_TERMINATING")       # 같은 이름 PVC가 지워지는 중
+    if not pvc.is_owned_by(notebook_id):
+        raise NotebookOperationError("PVC_ALREADY_EXISTS")
+
+
+def validate_reusable_pvc(pvc: NotebookPvc | None) -> None:
+    """reconcile EXISTING: WLM이 만든, 삭제 중이 아닌 PVC가 있어야 재사용할 수 있다"""
+    if pvc is None:
+        raise NotebookOperationError("PVC_NOT_FOUND")
+    if pvc.is_terminating:
+        raise NotebookOperationError("PVC_TERMINATING")
+    if not pvc.is_created_by_wlm:
+        raise NotebookOperationError("PVC_ACCESS_DENIED")
+
+
+def validate_deletable(pvcs: list[NotebookPvc], mounted: set[str]) -> None:
+    """reconcile 삭제: WLM이 만든 PVC이고 다른 Pod(WLM 밖 포함)가 쓰고 있지 않아야 지운다"""
+    for pvc in pvcs:
+        if not pvc.is_created_by_wlm:
+            raise NotebookOperationError("PVC_ACCESS_DENIED")
+        if pvc.name in mounted:
+            raise NotebookOperationError("PVC_IN_USE")
+
+
+def _validate_new_volume(pvc: NotebookPvc | None) -> None:
+    """NEW: 같은 이름의 PVC가 없어야 한다 (실제 생성은 reconcile에서)"""
+    if pvc is None:
+        return
+    if pvc.is_terminating:
+        raise HTTPException(409, "PVC_TERMINATING")       # 같은 이름 PVC가 지워지는 중 → 잠시 후 재시도
+    raise HTTPException(409, "PVC_ALREADY_EXISTS")
+
+
+def _validate_existing_volume(pvc: NotebookPvc | None) -> None:
+    """EXISTING: WLM이 만든, 삭제 중이 아닌 PVC가 있어야 재사용할 수 있다"""
+    if pvc is None:
+        raise HTTPException(404, "PVC_NOT_FOUND")
+    if pvc.is_terminating:
+        raise HTTPException(409, "PVC_TERMINATING")
+    if not pvc.is_created_by_wlm:
+        raise HTTPException(403, "PVC_ACCESS_DENIED")

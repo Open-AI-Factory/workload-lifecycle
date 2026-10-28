@@ -7,7 +7,7 @@ from app.notebook.model import Notebook
 from app.notebook.schema import Create, Preview, Delete, Launch, NotebookDetail, NotebookError, NotebookRepositorySummary, NotebookVolumeSummary
 from app.notebook.service import action, create, get_notebook, read, prepare
 from app.notebook.catalog import images
-from app.notebook.manifest import notebook_cr_manifest
+from app.notebook.k8s.manifest import notebook_cr_manifest
 from app.notebook.workspace import workspace_resolver
 from app.notebook.enums import NotebookDesiredState, NotebookOperation, NotebookState
 
@@ -29,7 +29,7 @@ def image_list():
     description="namespace의 WLM 관리(wlm-notebook 라벨) PVC를 조회합니다. 용량·StorageClass·AccessMode·상태·Notebook 할당·Pod 사용 여부를 반환합니다. reusable=true인 PVC는 생성 요청에서 source=EXISTING으로 선택할 수 있습니다. 삭제한 Notebook의 보존 PVC도 표시합니다. kind는 관리 이력이 없으면 null입니다. 1차년도에는 workspaceId를 생략하세요. 조회는 PVC를 예약하지 않으며 생성 시 다시 검증합니다.")
 def volume_list(workspace_id: str | None = Query(default=None, alias="workspaceId", min_length=1, max_length=128)):
     workspace = workspace_resolver.resolve(workspace_id)
-    from app.notebook.volumes import list_volumes
+    from app.notebook.volume.service import list_volumes
     with session_factory() as db:
         return list_volumes(db, workspace)
 
@@ -37,16 +37,16 @@ def volume_list(workspace_id: str | None = Query(default=None, alias="workspaceI
 @notebook_router.get("/notebook-repositories", response_model=list[NotebookRepositorySummary], summary="Notebook에 연결할 GitLab 저장소 목록 조회",
     description="관리 GitLab 그룹(GITLAB_NAMESPACE_PATH) 바로 아래의 보관되지 않은 저장소를 이름순으로 반환합니다(하위 그룹 제외). 저장소 1개에는 삭제되지 않은 Notebook 1개만 연결할 수 있어서, 이미 연결된 저장소는 available=false와 notebookId를 함께 반환합니다. 커밋이 없는 빈 저장소도 available=false입니다. available=true인 항목의 projectName을 생성 요청의 git(source=EXISTING)에 넣으세요. 조회는 저장소를 예약하지 않으며 생성 시 다시 검증합니다. search는 GitLab 프로젝트 이름·경로 검색어입니다.")
 def repository_list(search: str | None = Query(default=None, min_length=1, max_length=100)):
-    from app.notebook.repositories import list_repositories
+    from app.notebook.gitlab.service import list_projects
     with session_factory() as db:
-        return list_repositories(db, search)
+        return list_projects(db, search)
 
 
 @notebook_router.post("/notebooks/preview", summary="Notebook 생성 스펙 미리보기",
     description="이미지·자원·볼륨 및 PVC 충돌을 검증하고 Git 초기화를 제외한 Notebook manifest를 반환합니다. git 입력은 검증하지 않으며 manifest에도 반영하지 않습니다. Git 형식·서버 설정 검증은 실제 생성 API에서 수행합니다. 실제 리소스나 DB 레코드는 생성하지 않습니다. 반환 ID는 미리보기용입니다. 1차년도에는 workspaceId를 생략하세요.")
 def preview(body: Preview):
     name, spec, workspace = prepare(body, validate_git=False)
-    from app.notebook.volumes import validate_volumes
+    from app.notebook.volume.service import validate_volumes
     with session_factory() as db:
         validate_volumes(db, workspace.namespace, spec)
     return {"notebookId": name, "workspaceId": workspace.workspace_id,

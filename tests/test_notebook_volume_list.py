@@ -3,9 +3,10 @@ import unittest
 from unittest.mock import Mock
 from types import SimpleNamespace as S
 from fastapi import HTTPException
-from app.notebook.client_exception import NotebookApiException
+from app.notebook.k8s.exception import NotebookApiException
 from app.notebook.workspace import WorkspaceContext
-from app.notebook.volumes import list_volumes
+from app.notebook.volume.pvc import NotebookPvc
+from app.notebook.volume.service import list_volumes
 
 
 class VolumeListTests(unittest.TestCase):
@@ -17,7 +18,7 @@ class VolumeListTests(unittest.TestCase):
         self.pvc=S(metadata=S(name="code",labels={"wlm-notebook":"nb-old"},deletion_timestamp=None),
                    status=S(phase="Bound",capacity={"storage":"10Gi"}),
                    spec=S(resources=S(requests={"storage":"10Gi"}),storage_class_name="rook-ceph-block",access_modes=["ReadWriteOnce"]))
-        self.client.list_wlm_pvcs.return_value=[self.pvc]
+        self.client.list_wlm_pvcs.return_value=[NotebookPvc(self.pvc)]
 
     def listing(self):
         return list_volumes(self.db,self.ws,self.client)

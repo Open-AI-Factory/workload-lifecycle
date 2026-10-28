@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from app.core.config import config
 from app.notebook.model import Notebook
-from app.notebook.worker import sync_once
+from app.notebook.reconcile.worker import sync_once
 
 
 def notebook(operation="CREATING", desired="RUNNING", started_seconds_ago=0):
@@ -34,8 +34,8 @@ class SyncOnceTests(unittest.TestCase):
         db, client = Mock(), Mock()
         db.scalar.return_value = locked
         db.scalars.return_value.all.return_value = rows
-        with patch("app.notebook.worker.session_factory") as factory, \
-                patch("app.notebook.worker.reconcile") as reconcile:
+        with patch("app.notebook.reconcile.worker.session_factory") as factory, \
+                patch("app.notebook.reconcile.worker.reconcile") as reconcile:
             factory.return_value.__enter__.return_value = db
             sync_once(client)
         return db, reconcile

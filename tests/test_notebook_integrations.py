@@ -4,11 +4,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from fastapi import HTTPException
 from app.notebook.catalog import images, parse_images
-from app.notebook.manifest import notebook_cr_manifest
-from app.notebook.client_exception import NotebookApiException
+from app.notebook.k8s.manifest import notebook_cr_manifest
+from app.notebook.k8s.exception import NotebookApiException
 from app.notebook.schema import Git
-from app.notebook.git_secret import GitCredentialSecret
-from app.notebook.gitlab import provision, cleanup
+from app.notebook.gitlab.secret import GitCredentialSecret
+from app.notebook.gitlab.provisioner import provision, cleanup
 from app.gitlab.client import GitLabClient, GitLabError
 from app.core.config import config
 from pydantic import ValidationError

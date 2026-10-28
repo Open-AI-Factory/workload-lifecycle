@@ -7,7 +7,7 @@ from app.core.config import config
 from app.notebook.workspace import WorkspaceResolver
 from app.notebook.service import prepare, get_notebook
 from app.notebook.schema import Create
-from app.notebook.cr import NotebookCR
+from app.notebook.k8s.cr import NotebookCR
 from app.endpoint.notebook import listing
 
 
@@ -72,7 +72,7 @@ class WorkspaceTests(unittest.TestCase):
         body["workspaceId"] = "research"
         gl = Mock()
         gl.find_project.return_value = None
-        with patch.object(config, "NOTEBOOK_GIT_IMAGE", "git-image"), patch("app.notebook.repositories.GitLabClient", return_value=gl), \
+        with patch.object(config, "NOTEBOOK_GIT_IMAGE", "git-image"), patch("app.notebook.gitlab.service.GitLabClient", return_value=gl), \
                 patch.object(config, "GITLAB_NOTEBOOK_TOKEN_ACCESS_LEVEL", 30), patch.object(config, "GITLAB_NOTEBOOK_TOKEN_TTL_DAYS", 7):
             _, prepared, context = prepare(Create(**body), [{"value": "allowed-image", "ide": "jupyter"}])
         self.assertEqual(prepared["workspaceId"], "research")
@@ -107,7 +107,7 @@ class WorkspaceTests(unittest.TestCase):
         client = Mock()
         client.get_notebook_cr.return_value = NotebookCR({"metadata": {}})
         client.exists_notebook_pods.return_value = False
-        from app.notebook.reconcile import reconcile
+        from app.notebook.reconcile.reconciler import reconcile
         reconcile(row, client)
         client.set_stop_annotation.assert_called_once_with("old-ns", row.id)
 

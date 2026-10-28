@@ -10,15 +10,15 @@ import requests
 
 from app.core.config import config
 from app.gitlab.client import GitLabClient, GitLabError
-from app.notebook.client_exception import NotebookApiException
-from app.notebook.git_secret import GitCredentialSecret
-from app.notebook.gitlab import provision, cleanup
+from app.notebook.k8s.exception import NotebookApiException
+from app.notebook.gitlab.secret import GitCredentialSecret
+from app.notebook.gitlab.provisioner import provision, cleanup
 from app.notebook.schema import Create
 from app.notebook.service import prepare
 from app.notebook.service import read
-from app.notebook.reconcile import reconcile
-from app.notebook.errors import NotebookOperationError
-from app.notebook.worker import sync_once
+from app.notebook.reconcile.reconciler import reconcile
+from app.notebook.exception import NotebookOperationError
+from app.notebook.reconcile.worker import sync_once
 from app.notebook.model import Notebook
 from datetime import datetime, timezone
 from app.endpoint.notebook import notebook_router
@@ -43,7 +43,7 @@ class GitLabWorkflowTests(unittest.TestCase):
         # project: GitLab에 이미 있는 저장소(find_project 결과). None이면 없음
         gl = Mock()
         gl.find_project.return_value = project
-        with patch("app.notebook.repositories.GitLabClient", return_value=gl):
+        with patch("app.notebook.gitlab.service.GitLabClient", return_value=gl):
             return prepare(self.request(git), [{"value": "allowed-image", "ide": "jupyter"}])[1]
 
     def existing(self, **overrides):
@@ -155,7 +155,7 @@ class GitLabWorkflowTests(unittest.TestCase):
 
     def test_repository_lookup_uses_managed_group_and_gitlab_errors_are_503(self):
         gl = Mock()
-        with patch("app.notebook.repositories.GitLabClient", return_value=gl):
+        with patch("app.notebook.gitlab.service.GitLabClient", return_value=gl):
             gl.find_project.return_value = None
             prepare(self.request(), [{"value": "allowed-image", "ide": "jupyter"}])
             gl.find_project.assert_called_once_with("default/training")
@@ -351,8 +351,8 @@ class GitLabWorkflowTests(unittest.TestCase):
         client.create_secret.side_effect = lambda *a: events.append("secret")
         client.create_notebook_cr.side_effect = lambda *a: events.append("notebook")
         # Secret·PVC 규칙 자체는 test_notebook_resources에서 검증
-        with patch("app.notebook.gitlab.GitLabClient", return_value=api), \
-                patch("app.notebook.reconcile.validate_git_secret"), patch("app.notebook.reconcile.ensure_volumes"):
+        with patch("app.notebook.gitlab.provisioner.GitLabClient", return_value=api), \
+                patch("app.notebook.reconcile.reconciler.validate_git_secret"), patch("app.notebook.reconcile.reconciler.ensure_volumes"):
             reconcile(row, client)
         self.assertEqual(events, ["group", "project", "token", "secret", "notebook"])
         self.assertEqual(client.create_notebook_cr.call_args.args[2]["git"]["projectId"], 7)
@@ -438,9 +438,9 @@ class GitLabWorkflowTests(unittest.TestCase):
         db.scalar.return_value = True
         db.scalars.return_value.all.return_value = [row]
         client.get_notebook_cr.side_effect = GitLabError("fake-sensitive-response")
-        with patch("app.notebook.worker.session_factory") as factory:
+        with patch("app.notebook.reconcile.worker.session_factory") as factory:
             factory.return_value.__enter__.return_value = db
-            with self.assertLogs("app.notebook.worker", level="WARNING") as logs:
+            with self.assertLogs("app.notebook.reconcile.worker", level="WARNING") as logs:
                 sync_once(client)
         self.assertEqual(row.error, "GITLAB_REQUEST_FAILED")
         self.assertEqual(row.operation, "FAILED")
@@ -456,9 +456,9 @@ class GitLabWorkflowTests(unittest.TestCase):
             db.scalar.return_value = True
             db.scalars.return_value.all.return_value = [row]
             client.get_notebook_cr.side_effect = error
-            with patch("app.notebook.worker.session_factory") as factory:
+            with patch("app.notebook.reconcile.worker.session_factory") as factory:
                 factory.return_value.__enter__.return_value = db
-                with self.assertLogs("app.notebook.worker", level="WARNING") as logs:
+                with self.assertLogs("app.notebook.reconcile.worker", level="WARNING") as logs:
                     sync_once(client)
             self.assertEqual((row.operation, row.error), ("DELETE_FAILED", expected))
             self.assertNotIn("fake-upstream-body", str(logs.output))

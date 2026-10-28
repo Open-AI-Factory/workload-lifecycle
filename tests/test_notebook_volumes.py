@@ -3,9 +3,9 @@ import unittest
 from types import SimpleNamespace as S
 from unittest.mock import Mock
 from fastapi import HTTPException
-from app.notebook.client_exception import NotebookApiException
-from app.notebook.pvc import NotebookPvc
-from app.notebook.volumes import validate_volumes
+from app.notebook.k8s.exception import NotebookApiException
+from app.notebook.volume.pvc import NotebookPvc
+from app.notebook.volume.service import validate_volumes
 
 
 class VolumePreflightTests(unittest.TestCase):

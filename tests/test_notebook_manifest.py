@@ -2,7 +2,7 @@ import test_notebook
 import json
 import unittest
 
-from app.notebook.manifest import notebook_cr_manifest, notebook_prefix
+from app.notebook.k8s.manifest import notebook_cr_manifest, notebook_prefix
 
 
 def spec(ide="jupyter", gpu=0, shared_memory=False):

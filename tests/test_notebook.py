@@ -12,11 +12,11 @@ os.environ.update(ENV="prod", DB_HOST="localhost", DB_USER_NAME="test", DB_PASSW
 
 from pydantic import ValidationError
 from app.notebook.schema import Create, Resources, Git
-from app.notebook.manifest import notebook_cr_manifest
-from app.notebook.reconcile import reconcile
-from app.notebook.cr import NotebookCR
-from app.notebook.pods import NotebookPods
-from app.notebook.pvc import NotebookPvc
+from app.notebook.k8s.manifest import notebook_cr_manifest
+from app.notebook.reconcile.reconciler import reconcile
+from app.notebook.k8s.cr import NotebookCR
+from app.notebook.k8s.pods import NotebookPods
+from app.notebook.volume.pvc import NotebookPvc
 
 
 def body(git=None):
@@ -95,7 +95,7 @@ class NotebookTests(unittest.TestCase):
         client.delete_pvc.assert_not_called()
 
     def test_stopped_cr_is_restarted_when_pods_gone(self):
-        from app.notebook.cr import STOP
+        from app.notebook.k8s.cr import STOP
         r = row("RUNNING")
         r.operation = "STARTING"
         client = Mock()
@@ -106,7 +106,7 @@ class NotebookTests(unittest.TestCase):
         client.clear_stop_annotation.assert_called_once_with("test", "nb-test")
 
     def test_restart_waits_while_previous_pod_remains(self):
-        from app.notebook.cr import STOP
+        from app.notebook.k8s.cr import STOP
         r = row("RUNNING")
         r.operation = "STARTING"
         client = Mock()
@@ -133,7 +133,7 @@ class NotebookTests(unittest.TestCase):
         client.mounted_pvc_names.return_value = set()
         pvc = NotebookPvc(SimpleNamespace(metadata=SimpleNamespace(name="data", labels={"wlm-notebook": "nb-test"}, deletion_timestamp=None)))
         client.read_pvc.side_effect = lambda ns, name: pvc if name == "data" else None
-        with patch("app.notebook.reconcile.cleanup") as cleanup:
+        with patch("app.notebook.reconcile.reconciler.cleanup") as cleanup:
             reconcile(r, client)                       # 1주기: 삭제 요청만 하고 대기
             client.delete_pvc.assert_called_once_with("test", "data")
             cleanup.assert_not_called()
@@ -155,7 +155,7 @@ class NotebookTests(unittest.TestCase):
         client.read_pvc.assert_not_called()          # CR이 사라진 걸 확인하기 전엔 PVC로 넘어가지 않음
 
     def test_stop_annotation_is_not_rewritten_every_cycle(self):
-        from app.notebook.cr import STOP
+        from app.notebook.k8s.cr import STOP
         for desired in ("STOPPED", "DELETED"):
             r = row(desired)
             client = Mock()
@@ -244,17 +244,17 @@ class NotebookTests(unittest.TestCase):
         r.operation = "NONE"
         client = Mock()
         client.get_notebook_cr.return_value = None
-        with patch("app.notebook.reconcile.provision") as provision:
+        with patch("app.notebook.reconcile.reconciler.provision") as provision:
             reconcile(r, client)
         self.assertEqual((r.state, r.operation, r.error), ("FAILED", "FAILED", "NOTEBOOK_RESOURCE_MISSING"))
         provision.assert_not_called()
 
     def test_worker_runs_sync_until_stopped(self):
         from unittest.mock import patch
-        from app.notebook.worker import worker
+        from app.notebook.reconcile.worker import worker
         stop = Mock()
         stop.is_set.side_effect = [False, False, True]
-        with patch("app.notebook.worker.NotebookClient") as client_cls, patch("app.notebook.worker.sync_once") as sync:
+        with patch("app.notebook.reconcile.worker.NotebookClient") as client_cls, patch("app.notebook.reconcile.worker.sync_once") as sync:
             worker(stop)
         client_cls.assert_called_once()
         self.assertEqual(sync.call_count, 2)
@@ -262,18 +262,18 @@ class NotebookTests(unittest.TestCase):
 
     def test_worker_recreates_client_after_failure(self):
         from unittest.mock import patch
-        from app.notebook.worker import worker
+        from app.notebook.reconcile.worker import worker
         stop = Mock()
         stop.is_set.side_effect = [False, False, True]
-        with patch("app.notebook.worker.NotebookClient") as client_cls, patch("app.notebook.worker.sync_once", side_effect=[RuntimeError("down"), None]):
-            with self.assertLogs("app.notebook.worker", level="WARNING"):
+        with patch("app.notebook.reconcile.worker.NotebookClient") as client_cls, patch("app.notebook.reconcile.worker.sync_once", side_effect=[RuntimeError("down"), None]):
+            with self.assertLogs("app.notebook.reconcile.worker", level="WARNING"):
                 worker(stop)
         self.assertEqual(client_cls.call_count, 2)
 
     def test_start_worker_stops_on_event(self):
         from unittest.mock import patch
-        from app.notebook.worker import start_worker
-        with patch("app.notebook.worker.NotebookClient"), patch("app.notebook.worker.sync_once"):
+        from app.notebook.reconcile.worker import start_worker
+        with patch("app.notebook.reconcile.worker.NotebookClient"), patch("app.notebook.reconcile.worker.sync_once"):
             stop, thread = start_worker()
             self.assertTrue(thread.daemon)
             stop.set()
@@ -286,9 +286,9 @@ class NotebookTests(unittest.TestCase):
         client = Mock()
         client.get_notebook_cr.return_value = None
         events = []
-        with patch("app.notebook.reconcile.provision", side_effect=lambda *a: events.append("git")) as provision, \
-                patch("app.notebook.reconcile.validate_git_secret", side_effect=lambda *a: events.append("secret")), \
-                patch("app.notebook.reconcile.ensure_volumes", side_effect=lambda *a: events.append("pvc")):
+        with patch("app.notebook.reconcile.reconciler.provision", side_effect=lambda *a: events.append("git")) as provision, \
+                patch("app.notebook.reconcile.reconciler.validate_git_secret", side_effect=lambda *a: events.append("secret")), \
+                patch("app.notebook.reconcile.reconciler.ensure_volumes", side_effect=lambda *a: events.append("pvc")):
             client.create_notebook_cr.side_effect = lambda *a: events.append("cr")
             reconcile(r, client)
         provision.assert_called_once_with(r, client)   # CR 생성 전에 GitLab 준비

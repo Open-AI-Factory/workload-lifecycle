@@ -4,13 +4,13 @@ DB의 목표 상태(desired_state)를 향해 Kubernetes 상태를 한 걸음씩 
 한 번에 한 단계만 요청하고 return하며, 결과는 다음 주기에 다시 조회해서 확인한다.
 """
 from app.core.config import config
-from app.notebook.client import NotebookClient
-from app.notebook.cr import NotebookCR
+from app.notebook.k8s.client import NotebookClient
+from app.notebook.k8s.cr import NotebookCR
 from app.notebook.enums import NotebookDesiredState, NotebookOperation, NotebookState
-from app.notebook.gitlab import cleanup, provision
+from app.notebook.gitlab.provisioner import cleanup, provision, validate_git_secret
 from app.notebook.model import Notebook
-from app.notebook.pods import NotebookPods
-from app.notebook.resources import validate_git_secret, delete_volumes, ensure_volumes
+from app.notebook.k8s.pods import NotebookPods
+from app.notebook.volume.provisioner import delete_volumes, ensure_volumes
 
 
 def reconcile(row: Notebook, client: NotebookClient):

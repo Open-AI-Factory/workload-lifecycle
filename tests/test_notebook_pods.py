@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace as S
 
-from app.notebook.pods import NotebookPods
+from app.notebook.k8s.pods import NotebookPods
 
 
 def condition(type_="Ready", status="True", transition=None):

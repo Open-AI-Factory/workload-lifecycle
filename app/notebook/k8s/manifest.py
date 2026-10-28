@@ -6,8 +6,8 @@ Notebook CR을 받은 notebook-controller가 StatefulSet·Service·VirtualServic
 import json
 
 from app.notebook.enums import Ide, VolumeKind
-from app.notebook.git_secret import ASKPASS_KEY, GIT_AUTH_DIR
-from app.notebook.labels import NOTEBOOK_LABEL
+from app.notebook.gitlab.secret import ASKPASS_KEY, GIT_AUTH_DIR
+from app.notebook.k8s.labels import NOTEBOOK_LABEL
 
 # Kubeflow 노트북 이미지가 여는 포트. notebook-controller가 이 포트로 Service를 만든다
 NOTEBOOK_PORT = 8888

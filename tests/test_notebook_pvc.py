@@ -2,8 +2,8 @@ import test_notebook
 import unittest
 from types import SimpleNamespace as S
 
-from app.notebook.labels import NOTEBOOK_LABEL
-from app.notebook.pvc import NotebookPvc
+from app.notebook.k8s.labels import NOTEBOOK_LABEL
+from app.notebook.volume.pvc import NotebookPvc
 
 
 def pvc(labels=None, deleting=None):
@@ -28,6 +28,17 @@ class NotebookPvcTests(unittest.TestCase):
     def test_terminating(self):
         self.assertTrue(pvc(deleting="now").is_terminating)
         self.assertFalse(pvc().is_terminating)
+
+    def test_state_and_storage(self):
+        bound = NotebookPvc(S(metadata=S(name="code", labels={}, deletion_timestamp=None),
+                              status=S(phase="Bound", capacity={"storage": "10Gi"}),
+                              spec=S(resources=S(requests={"storage": "5Gi"}), storage_class_name="sc", access_modes=None)))
+        self.assertEqual((bound.state, bound.is_bound, bound.capacity, bound.requested_storage, bound.access_modes),
+                         ("Bound", True, "10Gi", "5Gi", []))
+        unknown = NotebookPvc(S(metadata=S(deletion_timestamp=None), status=S(phase=None)))
+        self.assertEqual(unknown.state, "Unknown")
+        terminating = NotebookPvc(S(metadata=S(deletion_timestamp="now"), status=S(phase="Bound")))
+        self.assertEqual((terminating.state, terminating.is_bound), ("Terminating", False))
 
 
 if __name__ == "__main__":

@@ -17,18 +17,18 @@ from functools import wraps
 from typing import Callable, NamedTuple
 
 from kubernetes import client as k8s_client, config as k8s_config
-from kubernetes.client import V1ConfigMap, V1Endpoint, V1PersistentVolumeClaim
+from kubernetes.client import V1ConfigMap, V1Endpoint
 from kubernetes.client.exceptions import ApiException
 from kubernetes.config.config_exception import ConfigException
 
 from app.core.config import config
-from app.notebook.client_exception import NotebookApiException, NotebookConnectException
-from app.notebook.cr import STOP, NotebookCR
-from app.notebook.git_secret import GitCredentialSecret
-from app.notebook.labels import NOTEBOOK_LABEL
-from app.notebook.manifest import notebook_cr_manifest, notebook_prefix
-from app.notebook.pods import NotebookPods
-from app.notebook.pvc import NotebookPvc
+from app.notebook.k8s.exception import NotebookApiException, NotebookConnectException
+from app.notebook.k8s.cr import STOP, NotebookCR
+from app.notebook.gitlab.secret import GitCredentialSecret
+from app.notebook.k8s.labels import NOTEBOOK_LABEL
+from app.notebook.k8s.manifest import notebook_cr_manifest, notebook_prefix
+from app.notebook.k8s.pods import NotebookPods
+from app.notebook.volume.pvc import NotebookPvc
 
 
 logger = logging.getLogger(__name__)
@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 class _GroupVersionResource(NamedTuple):
     """CustomObjectsApi로 호출할 리소스 종류의 주소 (group/version/plural).
-    CR 하나를 담는 NotebookCR(cr.py)과 달리, '어떤 종류를 부를지'만 나타낸다"""
+    CR 하나를 담는 NotebookCR(k8s/cr.py)과 달리, '어떤 종류를 부를지'만 나타낸다"""
     group: str
     version: str
     plural: str
@@ -230,10 +230,11 @@ class NotebookClient:
 
 
     @_wrap_notebook_error
-    def list_wlm_pvcs(self, ns: str) -> list[V1PersistentVolumeClaim]:
+    def list_wlm_pvcs(self, ns: str) -> list[NotebookPvc]:
         """WLM이 만든(NOTEBOOK_LABEL이 붙은) PVC 목록"""
-        return self._core.list_namespaced_persistent_volume_claim(ns, label_selector=NOTEBOOK_LABEL,
-            _request_timeout=_REQUEST_TIMEOUT_SECONDS).items
+        items = self._core.list_namespaced_persistent_volume_claim(ns, label_selector=NOTEBOOK_LABEL,
+                                                                   _request_timeout=_REQUEST_TIMEOUT_SECONDS).items
+        return [NotebookPvc(raw) for raw in items]
 
 
     @_wrap_notebook_error

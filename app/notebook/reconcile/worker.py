@@ -1,7 +1,7 @@
 """Notebook 백그라운드 동기화 스레드.
 
 앱 시작 시 start_worker()로 띄우고, NOTEBOOK_SYNC_SECONDS마다 sync_once()가
-처리 대상 Notebook을 reconcile.py로 한 걸음씩 진행한 뒤 결과(상태·오류 코드)를 DB에 저장한다.
+처리 대상 Notebook을 reconciler.py로 한 걸음씩 진행한 뒤 결과(상태·오류 코드)를 DB에 저장한다.
 """
 import logging
 import threading
@@ -10,11 +10,11 @@ from sqlalchemy import select, text
 from app.core.config import config
 from app.core.db.session import session_factory
 from app.gitlab.client import GitLabError
-from app.notebook.client import NotebookClient
+from app.notebook.k8s.client import NotebookClient
 from app.notebook.enums import NotebookOperation, NotebookState
-from app.notebook.errors import NotebookOperationError
+from app.notebook.exception import NotebookOperationError
 from app.notebook.model import Notebook
-from app.notebook.reconcile import reconcile
+from app.notebook.reconcile.reconciler import reconcile
 
 logger = logging.getLogger(__name__)
 

@@ -3,14 +3,14 @@
 provision이 GitLab 프로젝트 액세스 토큰을 발급해 이 Secret에 담고(git_secret_manifest),
 Notebook Pod는 GIT_AUTH_DIR에 마운트된 askpass 스크립트로 토큰을 읽어 쓴다.
 쿠버네티스 Secret 객체에서 소유 Notebook·GitLab 프로젝트(라벨), 토큰 ID·만료일(annotation),
-들어 있는 키(data)를 읽는 일은 GitCredentialSecret에서만 한다. NotebookPvc(pvc.py)와 같은 방식이다.
+들어 있는 키(data)를 읽는 일은 GitCredentialSecret에서만 한다. NotebookPvc(volume/pvc.py)와 같은 방식이다.
 """
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 
 from kubernetes.client import V1Secret
 
-from app.notebook.labels import NOTEBOOK_LABEL
+from app.notebook.k8s.labels import NOTEBOOK_LABEL
 
 # 라벨: 토큰을 발급한 GitLab 프로젝트 ID
 GITLAB_PROJECT_LABEL = "gitlab-project"

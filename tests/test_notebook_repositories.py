@@ -8,8 +8,11 @@ from fastapi.testclient import TestClient
 
 from app.core.config import config
 from app.gitlab.client import GitLabClient, GitLabError
-from app.notebook.gitlab_project import GitLabProject
-from app.notebook.repositories import RepositoryLinks, find_repository, validate_repository, validate_repository_free, list_repositories, lock_repository
+from app.notebook.gitlab.project import GitLabProject
+from app.notebook.gitlab.links import ProjectLinks
+from app.notebook.gitlab.repository import lock_project
+from app.notebook.gitlab.service import find_project, list_projects, reserve_project
+from app.notebook.gitlab.validator import validate_project
 from app.notebook.schema import Create
 from app.endpoint.notebook import notebook_router
 
@@ -34,7 +37,7 @@ class RepositoryListTests(unittest.TestCase):
     def listing(self, notebooks=(), projects=(), search=None):
         self.db.scalars.return_value.all.return_value = list(notebooks)
         self.api.list_group_projects.return_value = list(projects)
-        return list_repositories(self.db, search, gitlab=self.api)
+        return list_projects(self.db, search, gitlab=self.api)
 
     def test_marks_linked_and_empty_repositories(self):
         result = self.listing(
@@ -75,12 +78,12 @@ class RepositoryListTests(unittest.TestCase):
     def test_gitlab_failure_is_503(self):
         self.api.list_group_projects.side_effect = GitLabError("GITLAB_CONNECTION_FAILED")
         with self.assertRaises(HTTPException) as caught:
-            list_repositories(self.db, gitlab=self.api)
+            list_projects(self.db, gitlab=self.api)
         self.assertEqual((caught.exception.status_code, caught.exception.detail), (503, "GITLAB_UNAVAILABLE"))
 
     def test_invalid_group_config_is_503(self):
         with patch.object(config, "GITLAB_NAMESPACE_PATH", "../x"), self.assertRaises(HTTPException) as caught:
-            list_repositories(self.db, gitlab=self.api)
+            list_projects(self.db, gitlab=self.api)
         self.assertEqual(caught.exception.detail, "GITLAB_NAMESPACE_NOT_CONFIGURED")
         self.api.list_group_projects.assert_not_called()
 
@@ -91,7 +94,7 @@ class OneNotebookPerRepositoryTests(unittest.TestCase):
 
     def check(self, notebooks, path, project_id=None):
         self.db.scalars.return_value.all.return_value = list(notebooks)
-        validate_repository_free(self.db, path, project_id)
+        reserve_project(self.db, path, project_id)
 
     def test_free_repository_passes(self):
         self.check([notebook("nb-a", "default/other")], "default/training")
@@ -106,7 +109,7 @@ class OneNotebookPerRepositoryTests(unittest.TestCase):
             self.check([notebook("nb-a", "default/old-name", project_id=42)], "default/new-name", 42)
 
     def test_lock_key_is_case_insensitive(self):
-        lock_repository(self.db, "Default/Training")
+        lock_project(self.db, "Default/Training")
         self.assertEqual(self.db.execute.call_args.args[1], {"key": "notebook-git:default/training"})
 
     def test_create_rejects_linked_repository_before_insert(self):
@@ -120,13 +123,13 @@ class OneNotebookPerRepositoryTests(unittest.TestCase):
         gl = Mock()
         gl.find_project.return_value = {"id": 7, "path_with_namespace": "default/training", "default_branch": "main"}
         patches += [patch("app.notebook.catalog.images", return_value=[{"value": "allowed-image", "ide": "jupyter"}]),
-                    patch("app.notebook.repositories.GitLabClient", return_value=gl),
+                    patch("app.notebook.gitlab.service.GitLabClient", return_value=gl),
                     patch("app.notebook.service.session_factory")]
         for p in patches:
             started = p.start()
             self.addCleanup(p.stop)
         started.return_value.__enter__.return_value = db
-        with patch("app.notebook.volumes.validate_volumes") as validate, self.assertRaises(HTTPException) as caught:
+        with patch("app.notebook.volume.service.validate_volumes") as validate, self.assertRaises(HTTPException) as caught:
             create(Create(**test_notebook.body({"source": "EXISTING", "projectName": "training"})))
         self.assertEqual(caught.exception.detail, "GIT_REPOSITORY_IN_USE")
         locks = [c.args[1] for c in db.execute.call_args_list]
@@ -135,17 +138,17 @@ class OneNotebookPerRepositoryTests(unittest.TestCase):
         db.add.assert_not_called()
 
 
-class ValidateRepositoryTests(unittest.TestCase):
+class ValidateProjectTests(unittest.TestCase):
     def test_new_free_name_passes(self):
-        validate_repository("NEW", None)
+        validate_project("NEW", None)
 
     def test_new_taken_name_conflict(self):
         with self.assertRaises(HTTPException) as caught:
-            validate_repository("NEW", GitLabProject(project(1, "default/repo")))
+            validate_project("NEW", GitLabProject(project(1, "default/repo")))
         self.assertEqual((caught.exception.status_code, caught.exception.detail), (409, "GIT_REPOSITORY_ALREADY_EXISTS"))
 
     def test_existing_usable_passes(self):
-        validate_repository("EXISTING", GitLabProject(project(1, "default/repo")))
+        validate_project("EXISTING", GitLabProject(project(1, "default/repo")))
 
     def test_existing_rejections(self):
         for p, status, code in [(None, 404, "GIT_REPOSITORY_NOT_FOUND"),
@@ -153,24 +156,24 @@ class ValidateRepositoryTests(unittest.TestCase):
                                 (project(1, "default/repo", marked_for_deletion_at="2026-10-14"), 400, "GIT_REPOSITORY_NOT_ALLOWED"),
                                 (project(1, "default/repo", default_branch=None), 409, "GIT_REPOSITORY_EMPTY")]:
             with self.assertRaises(HTTPException) as caught:
-                validate_repository("EXISTING", None if p is None else GitLabProject(p))
+                validate_project("EXISTING", None if p is None else GitLabProject(p))
             self.assertEqual((caught.exception.status_code, caught.exception.detail), (status, code))
 
 
-class FindRepositoryTests(unittest.TestCase):
+class FindProjectTests(unittest.TestCase):
     def test_returns_project_or_none(self):
         gl = Mock()
         gl.find_project.return_value = None
-        self.assertIsNone(find_repository("default/repo", gitlab=gl))
+        self.assertIsNone(find_project("default/repo", gitlab=gl))
         gl.find_project.assert_called_once_with("default/repo")
         gl.find_project.return_value = project(1, "default/repo")
-        self.assertEqual(find_repository("default/repo", gitlab=gl).id, 1)
+        self.assertEqual(find_project("default/repo", gitlab=gl).id, 1)
 
     def test_gitlab_failure_is_unavailable(self):
         gl = Mock()
         gl.find_project.side_effect = GitLabError("GITLAB_CONNECTION_FAILED")
         with self.assertRaises(HTTPException) as caught:
-            find_repository("default/repo", gitlab=gl)
+            find_project("default/repo", gitlab=gl)
         self.assertEqual((caught.exception.status_code, caught.exception.detail), (503, "GITLAB_UNAVAILABLE"))
 
 
@@ -262,16 +265,16 @@ class RepositoryEndpointTests(unittest.TestCase):
         app.include_router(notebook_router)
         item = {"projectName": "free", "projectId": 1, "name": "free", "projectPath": "default/free", "available": True}
         with patch("app.endpoint.notebook.session_factory"), \
-                patch("app.notebook.repositories.list_repositories", return_value=[item]) as listing:
+                patch("app.notebook.gitlab.service.list_projects", return_value=[item]) as listing:
             response = TestClient(app).get("/api/notebook-repositories?search=fr")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()[0]["projectName"], "free")
         self.assertEqual(listing.call_args.args[1], "fr")
 
 
-class RepositoryLinksTests(unittest.TestCase):
+class ProjectLinksTests(unittest.TestCase):
     def test_finds_by_project_id_first_then_case_insensitive_path(self):
-        links = RepositoryLinks(by_path={"default/repo": "nb-path"}, by_id={7: "nb-id"})
+        links = ProjectLinks(by_path={"default/repo": "nb-path"}, by_id={7: "nb-id"})
         self.assertEqual(links.notebook_of("default/renamed", 7), "nb-id")    # 이름이 바뀐 저장소도 ID로 찾음
         self.assertEqual(links.notebook_of("Default/Repo", 8), "nb-path")
         self.assertEqual(links.notebook_of("default/repo"), "nb-path")

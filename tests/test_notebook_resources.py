@@ -3,10 +3,11 @@ import unittest
 from types import SimpleNamespace as S
 from unittest.mock import Mock
 
-from app.notebook.errors import NotebookOperationError
-from app.notebook.git_secret import GitCredentialSecret
-from app.notebook.pvc import NotebookPvc
-from app.notebook.resources import validate_git_secret, delete_volumes, ensure_volumes
+from app.notebook.exception import NotebookOperationError
+from app.notebook.gitlab.secret import GitCredentialSecret
+from app.notebook.volume.pvc import NotebookPvc
+from app.notebook.gitlab.provisioner import validate_git_secret
+from app.notebook.volume.provisioner import delete_volumes, ensure_volumes
 
 
 def pvc(owner=None, deleting=None, name="data"):

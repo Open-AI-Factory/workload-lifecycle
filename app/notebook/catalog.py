@@ -1,7 +1,7 @@
 import yaml
 from fastapi import HTTPException
 from app.core.config import config
-from app.notebook.client import NotebookClient
+from app.notebook.k8s.client import NotebookClient
 from app.notebook.enums import Ide
 
 

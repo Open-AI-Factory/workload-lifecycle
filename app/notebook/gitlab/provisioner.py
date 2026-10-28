@@ -1,13 +1,13 @@
 """Notebook의 GitLab 연결 준비(provision)·정리(cleanup) (reconcile에서 호출).
 
 저장소(필요하면 관리 그룹까지) 확인·생성, 브랜치 push 허용, Notebook별 프로젝트 액세스 토큰 발급과
-그 토큰을 담은 Git Secret 관리를 한다. Secret 구조(라벨·annotation·data 키)는 git_secret.py에 있다.
+그 토큰을 담은 Git Secret 관리를 한다. Secret 구조(라벨·annotation·data 키)는 gitlab/secret.py에 있다.
 """
-from app.core.config import config
 from app.gitlab.client import GitLabClient, GitLabError, token_policy
-from app.notebook.client import NotebookClient
-from app.notebook.errors import NotebookOperationError
-from app.notebook.git_secret import GitCredentialSecret, git_secret_manifest
+from app.notebook.gitlab.secret import GitCredentialSecret, git_secret_manifest
+from app.notebook.gitlab.validator import (validate_managed_group, validate_notebook_secret, validate_reusable_secret,
+                                           validate_secret_owner, validate_selected_project)
+from app.notebook.k8s.client import NotebookClient
 from app.notebook.model import Notebook
 
 
@@ -29,28 +29,11 @@ def _ensure_project(row: Notebook, api: GitLabClient, git: dict) -> dict:
     """관리 그룹과 저장소를 확인하고(NEW면 없을 때 생성) GitLab 프로젝트를 돌려준다"""
     group_path = git.get("groupPath") or git["projectPath"].rsplit("/", 1)[0]
     group = api.ensure_group(group_path, git.get("createGroupIfMissing", False))
-    _validate_managed_group(group)
+    validate_managed_group(group)
     project = api.ensure_project(git["projectPath"], git["createIfMissing"], namespace_id=group["id"],
                                  display_name=row.spec.get("displayName"))
-    _validate_selected_project(git, project)
+    validate_selected_project(git, project)
     return project
-
-
-def _validate_managed_group(group: dict) -> None:
-    """관리 그룹 ID(GITLAB_NAMESPACE_ID)가 설정돼 있으면 그 그룹이어야 한다. 아니면 GITLAB_NAMESPACE_MISMATCH"""
-    if not config.GITLAB_NAMESPACE_ID:
-        return
-    if group["id"] != config.GITLAB_NAMESPACE_ID:
-        raise GitLabError("GITLAB_NAMESPACE_MISMATCH")
-
-
-def _validate_selected_project(git: dict, project: dict) -> None:
-    """EXISTING: 요청 시점에 목록에서 고른 프로젝트(projectId)가 아직 그 경로에 있어야 한다.
-    생성 요청 이후 이름 변경·이동돼 같은 경로가 다른 프로젝트를 가리키면 GITLAB_PROJECT_PATH_MISMATCH. NEW는 projectId가 없다"""
-    if not git.get("projectId"):
-        return
-    if project["id"] != git["projectId"]:
-        raise GitLabError("GITLAB_PROJECT_PATH_MISMATCH")
 
 
 def _clone_ref(git: dict, project: dict) -> str:
@@ -72,7 +55,7 @@ def _ensure_git_secret(row: Notebook, client: NotebookClient, api: GitLabClient,
     if secret is None:
         _create_git_secret(row, client, api, project_id, policy)
         return
-    _validate_reusable_secret(secret, row, project_id)
+    validate_reusable_secret(secret, row, project_id)
 
 
 def _record_project(row: Notebook, git: dict, project_id: int, ref: str) -> None:
@@ -107,7 +90,7 @@ def _recover_secret_after_create_failure(row: Notebook, client: NotebookClient, 
         api.revoke(project_id, token["id"])
         return False
     try:
-        _validate_reusable_secret(saved, row, project_id)
+        validate_reusable_secret(saved, row, project_id)
     except Exception:
         api.revoke(project_id, token["id"])
         raise
@@ -116,22 +99,12 @@ def _recover_secret_after_create_failure(row: Notebook, client: NotebookClient, 
     return True
 
 
-def _validate_reusable_secret(secret: GitCredentialSecret, row: Notebook, project_id: int) -> None:
-    """이미 있는 Git Secret을 그대로 써도 되는지 확인. 이 Notebook·이 프로젝트 것이고, 토큰 정보가 온전하며 만료 전이어야 한다"""
-    if not secret.is_owned_by(row.id):
-        raise NotebookOperationError("GIT_CREDENTIAL_ACCESS_DENIED")
-    if not secret.is_for_project(project_id):
-        raise NotebookOperationError("GIT_CREDENTIAL_ACCESS_DENIED")
-    if not secret.has_token:
-        raise NotebookOperationError("GIT_CREDENTIAL_INVALID")
-    if not secret.has_askpass:
-        raise NotebookOperationError("GIT_CREDENTIAL_INVALID")
-    if secret.token_id is None:
-        raise NotebookOperationError("GIT_CREDENTIAL_INVALID")
-    if secret.expires_at is None:
-        raise NotebookOperationError("GIT_CREDENTIAL_INVALID")
-    if secret.is_expired:
-        raise NotebookOperationError("GIT_CREDENTIAL_EXPIRED")
+def validate_git_secret(row: Notebook, client: NotebookClient) -> None:
+    """provision이 만든 Git Secret이 남아 있고 이 Notebook 것인지 확인 (Notebook CR 생성 직전)"""
+    secret_name = (row.spec.get("git") or {}).get("credentialSecret")
+    if not secret_name:
+        return
+    validate_notebook_secret(client.read_secret(row.namespace, secret_name), row)
 
 
 def cleanup(row: Notebook, client: NotebookClient, gitlab: GitLabClient | None = None) -> None:
@@ -141,18 +114,10 @@ def cleanup(row: Notebook, client: NotebookClient, gitlab: GitLabClient | None =
     if not git.get("projectName"):
         return                                    # Git 연결이 없는 Notebook
     secret = client.read_secret(row.namespace, git["credentialSecret"])
-    _validate_secret_owner(secret, row)
+    validate_secret_owner(secret, row)
     _revoke_notebook_tokens(row, gitlab or GitLabClient(), git, secret)
     if secret is not None:
         client.delete_secret(row.namespace, git["credentialSecret"])
-
-
-def _validate_secret_owner(secret: GitCredentialSecret | None, row: Notebook) -> None:
-    """Secret이 남아 있으면 이 Notebook 것이어야 한다. 다른 Notebook의 Secret·토큰은 건드리지 않는다"""
-    if secret is None:
-        return
-    if not secret.is_owned_by(row.id):
-        raise NotebookOperationError("GIT_CREDENTIAL_ACCESS_DENIED")
 
 
 def _revoke_notebook_tokens(row: Notebook, api: GitLabClient, git: dict, secret: GitCredentialSecret | None) -> None:

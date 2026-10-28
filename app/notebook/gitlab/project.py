@@ -1,7 +1,7 @@
 """GitLab 프로젝트(저장소) 조회 결과.
 
 GitLab API가 돌려준 프로젝트 dict에서 경로·기본 브랜치·보관·삭제 예약 여부를 읽는 일은 이 클래스에서만 한다.
-NotebookPvc(pvc.py)·GitCredentialSecret(git_secret.py)과 같은 방식이다.
+NotebookPvc(volume/pvc.py)·GitCredentialSecret(gitlab/secret.py)과 같은 방식이다.
 """
 from dataclasses import dataclass
 
