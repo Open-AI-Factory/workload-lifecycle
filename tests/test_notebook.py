@@ -104,9 +104,24 @@ class NotebookTests(unittest.TestCase):
         client = Mock()
         client.get_notebook_cr.return_value = NotebookCR({"metadata": {"annotations": {STOP: "now"}}})
         client.exists_notebook_pods.return_value = False
+        client.mounted_pvc_names.return_value = {"other-pvc"}
         client.list_notebook_pods.return_value = NotebookPods([])
         reconcile(r, client)
         client.clear_stop_annotation.assert_called_once_with("test", "nb-test")
+
+    def test_restart_rejected_when_pvc_mounted_by_other_pod(self):
+        # 중지된 동안 WLM 밖 Pod가 PVC를 마운트했으면 재시작하지 않는다 (Multi-Attach·동시 쓰기 방지)
+        from app.notebook.k8s.cr import STOP
+        from app.notebook.reconcile.worker import _reconcile_one
+        r = row("RUNNING")
+        r.operation = "STARTING"
+        client = Mock()
+        client.get_notebook_cr.return_value = NotebookCR({"metadata": {"annotations": {STOP: "now"}}})
+        client.exists_notebook_pods.return_value = False
+        client.mounted_pvc_names.return_value = {"data"}
+        _reconcile_one(r, client)
+        client.clear_stop_annotation.assert_not_called()
+        self.assertEqual((r.operation, r.error), ("FAILED", "PVC_IN_USE"))
 
     def test_restart_waits_while_previous_pod_remains(self):
         from app.notebook.k8s.cr import STOP

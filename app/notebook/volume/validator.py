@@ -72,6 +72,13 @@ def validate_pvc_not_mounted(pvc: NotebookPvc, mounted: set[str]) -> None:
         raise NotebookOperationError("PVC_IN_USE")
 
 
+def validate_not_mounted_on_restart(names: set[str], mounted: set[str]) -> None:
+    """reconcile 재시작: 중지된 동안 다른 Pod(WLM 밖 포함)가 PVC를 마운트했으면 다시 띄우지 않는다
+    (RWO는 다른 노드면 Multi-Attach로 Pod가 멈추고, 같은 노드면 두 Pod가 함께 쓰게 된다)"""
+    if names & mounted:
+        raise NotebookOperationError("PVC_IN_USE")
+
+
 def validate_deletable(pvcs: list[NotebookPvc], mounted: set[str]) -> None:
     """reconcile 삭제: WLM이 만든 PVC이고 다른 Pod(WLM 밖 포함)가 쓰고 있지 않아야 지운다"""
     for pvc in pvcs:

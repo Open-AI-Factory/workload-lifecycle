@@ -10,7 +10,7 @@ from app.notebook.enums import NotebookDesiredState, NotebookOperation, Notebook
 from app.notebook.gitlab.provisioner import cleanup, provision, validate_git_secret
 from app.notebook.model import Notebook
 from app.notebook.k8s.pods import NotebookPods
-from app.notebook.volume.provisioner import delete_volumes, ensure_volumes
+from app.notebook.volume.provisioner import delete_volumes, ensure_volumes, validate_volumes_not_mounted
 
 
 def reconcile(row: Notebook, client: NotebookClient):
@@ -89,12 +89,13 @@ def _reconcile_create(row: Notebook, client: NotebookClient):
 
 
 def _reconcile_running(row: Notebook, client: NotebookClient, cr: NotebookCR):
-    """실행·감시: (재시작이면 중지 annotation 제거) → Pod 상태·접속 경로를 관찰해 기록"""
+    """실행·감시: (재시작이면 PVC 사용 확인 후 중지 annotation 제거) → Pod 상태·접속 경로를 관찰해 기록"""
     ns, name = row.namespace, row.id
     if cr.is_stopped:
         if client.exists_notebook_pods(ns, name):
             row.state = NotebookState.PENDING     # 이전 Pod 종료 대기
             return
+        validate_volumes_not_mounted(row, client)   # 중지된 동안 다른 Pod가 PVC를 마운트했으면 PVC_IN_USE
         client.clear_stop_annotation(ns, name)    # Notebook 재시작 → 같은 PVC로 Pod 재기동
     pods = client.list_notebook_pods(ns, name)
     row.conditions = pods.conditions

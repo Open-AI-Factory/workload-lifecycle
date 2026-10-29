@@ -10,8 +10,8 @@ from app.notebook.k8s.client import NotebookClient
 from app.notebook.model import Notebook
 from app.notebook.volume.pvc import NotebookPvc, pvc_manifest
 from app.notebook.volume.spec import VolumeSpec
-from app.notebook.volume.validator import (validate_deletable, validate_pvc_created_by, validate_pvc_not_assigned,
-                                           validate_pvc_not_mounted, validate_reusable_pvc)
+from app.notebook.volume.validator import (validate_deletable, validate_not_mounted_on_restart, validate_pvc_created_by,
+                                           validate_pvc_not_assigned, validate_pvc_not_mounted, validate_reusable_pvc)
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,12 @@ def ensure_volumes(row: Notebook, client: NotebookClient) -> None:
     in_use = _PvcsInUse(client.notebook_pvc_names(row.namespace), client.mounted_pvc_names(row.namespace))
     for volume in row.notebook_spec.volumes:
         _ensure_volume(row, client, volume, in_use)
+
+
+def validate_volumes_not_mounted(row: Notebook, client: NotebookClient) -> None:
+    """[재시작] 중지 annotation을 지우기 직전에 이 Notebook의 PVC를 다른 Pod가 마운트하지 않았는지 확인한다.
+    이 Notebook의 Pod가 모두 종료된 뒤에 호출하므로, 마운트 중인 Pod는 모두 다른 Pod다"""
+    validate_not_mounted_on_restart(row.notebook_spec.volume_names, client.mounted_pvc_names(row.namespace))
 
 
 def delete_volumes(row: Notebook, client: NotebookClient) -> list[str]:
