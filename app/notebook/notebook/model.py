@@ -23,7 +23,7 @@ class Notebook(Base):
 
     @property
     def notebook_spec(self) -> NotebookSpec:
-        """spec(JSON)을 속성으로 읽는 객체. 값을 바꿀 때는 row.spec에 새 dict를 넣는다"""
+        """spec(JSON)을 속성으로 읽는 객체. 값을 바꿀 때는 with_*로 만든 새 객체의 .raw를 row.spec에 넣는다"""
         return NotebookSpec(self.spec)
 
     @property

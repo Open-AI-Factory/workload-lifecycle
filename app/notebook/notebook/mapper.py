@@ -15,16 +15,14 @@ _JUPYTER_ROOT = "/home/jovyan"
 _GIT_DETAIL_FIELDS = ("source", "projectName", "repositoryUrl", "ref", "directory", "projectId", "projectPath", "pushEnabled")
 
 
-def to_notebook_spec(request: Create, workspace_id: str) -> dict:
-    """생성·미리보기 요청 → 저장할 spec (git은 따로 to_git_spec으로 채운다)"""
-    spec = request.model_dump(exclude_none=True, exclude={"git"})
-    spec["workspaceId"] = workspace_id
-    return spec
+def to_notebook_spec(request: Create, workspace_id: str) -> NotebookSpec:
+    """생성·미리보기 요청 → 저장할 spec (git은 따로 to_git_spec으로 만들어 with_git으로 채운다)"""
+    return NotebookSpec({**request.model_dump(exclude_none=True, exclude={"git"}), "workspaceId": workspace_id})
 
 
-def to_notebook_model(notebook_id: str, workspace: WorkspaceContext, spec: dict) -> Notebook:
+def to_notebook_model(notebook_id: str, workspace: WorkspaceContext, spec: NotebookSpec) -> Notebook:
     """생성 요청으로 저장할 Notebook 행. 실제 리소스는 reconcile이 CREATING 작업으로 만든다"""
-    return Notebook(id=notebook_id, namespace=workspace.namespace, workspace_id=workspace.workspace_id, spec=spec,
+    return Notebook(id=notebook_id, namespace=workspace.namespace, workspace_id=workspace.workspace_id, spec=spec.raw,
                     state=NotebookState.PENDING, desired_state=NotebookDesiredState.RUNNING,
                     operation=NotebookOperation.CREATING, policies={}, conditions=[])
 

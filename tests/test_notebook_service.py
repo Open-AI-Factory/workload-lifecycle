@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 from fastapi import HTTPException
 
 from app.notebook.notebook.model import Notebook
+from app.notebook.notebook.spec import NotebookSpec
 from app.notebook import gitlab_service, notebook_service, volume_service
 
 
@@ -20,7 +21,7 @@ class CreateTransactionTests(unittest.TestCase):
         spec = test_notebook.spec()
         workspace = S(namespace="test", workspace_id="default")
         with test_notebook.use_session(db), \
-                patch.object(notebook_service, "prepare", return_value=("nb-1", spec, workspace)), \
+                patch.object(notebook_service, "prepare", return_value=("nb-1", NotebookSpec(spec), workspace)), \
                 patch.object(gitlab_service, "reserve_project") as reserve, \
                 patch.object(volume_service, "prepare_volumes", return_value=spec["volumes"]) as volumes:
             detail = notebook_service.create(S())

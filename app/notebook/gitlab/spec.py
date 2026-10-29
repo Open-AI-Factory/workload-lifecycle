@@ -86,3 +86,7 @@ class GitSpec:
     def token_ttl_days(self) -> int | None:
         """(provision 내부 처리용) 생성 요청 시점의 토큰 유효기간"""
         return self.raw.get("tokenTtlDays")
+
+    def with_project(self, project_id: int, ref: str) -> "GitSpec":
+        """provision이 확정한 GitLab 프로젝트 ID·clone 브랜치를 채운 새 spec.git"""
+        return GitSpec({**self.raw, "ref": ref, "projectId": project_id})

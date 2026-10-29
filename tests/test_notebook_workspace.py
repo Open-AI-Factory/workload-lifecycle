@@ -18,14 +18,14 @@ class WorkspaceTests(unittest.TestCase):
         body["git"] = {"repositoryUrl": "invalid", "projectName": "invalid value"}
         with patch.object(config, "NOTEBOOK_GIT_IMAGE", ""):
             _, result, _ = notebook_service.prepare(Preview(**body), [{"value": "allowed-image", "ide": "jupyter"}], validate_git=False)
-        self.assertNotIn("git", result)
+        self.assertNotIn("git", result.raw)
 
     def test_preview_does_not_require_git(self):
         from app.notebook.notebook.schema import Preview
         body = test_notebook.body()
         body.pop("git")
         _, result, _ = notebook_service.prepare(Preview(**body), [{"value": "allowed-image", "ide": "jupyter"}], validate_git=False)
-        self.assertNotIn("git", result)
+        self.assertNotIn("git", result.raw)
 
     def setUp(self):
         self.patches = [patch.object(config, "NOTEBOOK_NAMESPACE", "legacy-ns"),
@@ -75,10 +75,10 @@ class WorkspaceTests(unittest.TestCase):
         with patch.object(config, "NOTEBOOK_GIT_IMAGE", "git-image"), patch("app.notebook.gitlab.service.GitLabClient", return_value=gl), \
                 patch.object(config, "GITLAB_NOTEBOOK_TOKEN_ACCESS_LEVEL", 30), patch.object(config, "GITLAB_NOTEBOOK_TOKEN_TTL_DAYS", 7):
             _, prepared, context = notebook_service.prepare(Create(**body), [{"value": "allowed-image", "ide": "jupyter"}])
-        self.assertEqual(prepared["workspaceId"], "research")
+        self.assertEqual(prepared.raw["workspaceId"], "research")
         self.assertEqual(context.namespace, "research-ns")
-        self.assertNotIn("ownerLabel", prepared)
-        self.assertNotIn("tenantId", prepared)
+        self.assertNotIn("ownerLabel", prepared.raw)
+        self.assertNotIn("tenantId", prepared.raw)
 
     def test_deleted_notebook_not_found(self):
         db = Mock()

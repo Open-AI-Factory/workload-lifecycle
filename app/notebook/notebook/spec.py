@@ -1,8 +1,10 @@
-"""DB에 저장된 Notebook spec(JSON 컬럼) 읽기.
+"""DB에 저장된 Notebook spec(JSON 컬럼) 읽기·바꾸기.
 
 spec은 생성 요청(Create)을 검증해 저장한 dict다. 키 이름·필수 여부 해석은 이 클래스들에서만 하고,
-쓰는 쪽은 속성으로 읽는다. 값을 바꿀 때는 지금처럼 row.spec에 새 dict를 넣는다 (JSON 컬럼 변경 감지).
-NotebookCR(k8s/cr.py)·NotebookPvc(volume/pvc.py)와 같은 방식이다.
+쓰는 쪽은 속성으로 읽는다. NotebookCR(k8s/cr.py)·NotebookPvc(volume/pvc.py)와 같은 방식이다.
+
+값을 바꿀 때는 with_* 메서드로 바뀐 값을 담은 새 객체를 만들고, 저장할 때 .raw를 넣는다.
+원본 dict는 그대로 두고 새 dict를 만들기 때문에 JSON 컬럼 변경도 감지된다 (Java의 불변 객체 withXxx와 같은 방식).
 """
 from dataclasses import dataclass
 
@@ -101,3 +103,19 @@ class NotebookSpec:
     def access_routing_ready(self) -> bool:
         """reconcile이 마지막으로 확인한 접속 경로 준비 여부 (원하는 설정이 아니라 관찰 결과)"""
         return bool(self.raw.get("accessRoutingReady"))
+
+    def with_volumes(self, volumes: list[dict]) -> "NotebookSpec":
+        """볼륨 목록을 바꾼 새 spec (검증 후 EXISTING을 실제 PVC 값으로 채운 목록 등)"""
+        return NotebookSpec({**self.raw, "volumes": volumes})
+
+    def with_git(self, git: dict) -> "NotebookSpec":
+        """Git 연결(spec.git)을 바꾼 새 spec"""
+        return NotebookSpec({**self.raw, "git": git})
+
+    def with_git_author(self, git_author: dict) -> "NotebookSpec":
+        """Git 커밋 작성자를 바꾼 새 spec"""
+        return NotebookSpec({**self.raw, "gitAuthor": git_author})
+
+    def with_access_routing_ready(self, ready: bool) -> "NotebookSpec":
+        """접속 경로 준비 여부(reconcile 관찰 결과)를 바꾼 새 spec"""
+        return NotebookSpec({**self.raw, "accessRoutingReady": ready})
