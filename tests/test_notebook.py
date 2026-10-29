@@ -1,5 +1,7 @@
 import os
 import unittest
+from contextlib import ExitStack
+from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from notebook_test_bootstrap import configure
@@ -12,14 +14,28 @@ os.environ.update(ENV="prod", DB_HOST="localhost", DB_USER_NAME="test", DB_PASSW
 
 from pydantic import ValidationError
 from app.notebook.gitlab.schema import Git
-from app.notebook.schema import Create, Resources
-from app.notebook.spec import NotebookSpec
+from app.notebook.notebook.schema import Create, Resources
+from app.notebook.notebook.spec import NotebookSpec
 from app.notebook.k8s.manifest import notebook_cr_manifest
 from app.notebook.reconcile.reconciler import reconcile
 from app.notebook.k8s.cr import NotebookCR
-from app.notebook.model import Notebook
+from app.notebook.notebook.model import Notebook
 from app.notebook.k8s.pods import NotebookPods
 from app.notebook.volume.pvc import NotebookPvc
+
+
+# 전역 session을 쓰는 곳: Repository들과 트랜잭션 데코레이터
+_SESSION_USERS = ("app.notebook.notebook.repository", "app.notebook.volume.repository", "app.notebook.gitlab.repository",
+                  "app.core.db.transactional")
+
+
+def use_session(db):
+    """테스트용: 전역 session 대신 db(Mock)를 쓰게 한다. with 문이나 start()/addCleanup으로 쓴다"""
+    stack = ExitStack()
+    for module in _SESSION_USERS:
+        # app.core.db.transactional은 패키지에서 같은 이름의 함수로 가려져 있어 모듈 객체로 패치한다
+        stack.enter_context(patch.object(import_module(module), "session", db))
+    return stack
 
 
 def body(git=None):
@@ -112,14 +128,14 @@ class NotebookTests(unittest.TestCase):
     def test_restart_rejected_when_pvc_mounted_by_other_pod(self):
         # 중지된 동안 WLM 밖 Pod가 PVC를 마운트했으면 재시작하지 않는다 (Multi-Attach·동시 쓰기 방지)
         from app.notebook.k8s.cr import STOP
-        from app.notebook.reconcile.worker import _reconcile_one
+        from app.notebook import reconcile_service
         r = row("RUNNING")
         r.operation = "STARTING"
         client = Mock()
         client.get_notebook_cr.return_value = NotebookCR({"metadata": {"annotations": {STOP: "now"}}})
         client.exists_notebook_pods.return_value = False
         client.mounted_pvc_names.return_value = {"data"}
-        _reconcile_one(r, client)
+        reconcile_service._reconcile_one(r, client)
         client.clear_stop_annotation.assert_not_called()
         self.assertEqual((r.operation, r.error), ("FAILED", "PVC_IN_USE"))
 
@@ -269,10 +285,11 @@ class NotebookTests(unittest.TestCase):
 
     def test_worker_runs_sync_until_stopped(self):
         from unittest.mock import patch
+        from app.notebook import reconcile_service
         from app.notebook.reconcile.worker import worker
         stop = Mock()
         stop.is_set.side_effect = [False, False, True]
-        with patch("app.notebook.reconcile.worker.NotebookClient") as client_cls, patch("app.notebook.reconcile.worker.sync_once") as sync:
+        with patch("app.notebook.reconcile.worker.NotebookClient") as client_cls, patch.object(reconcile_service, "sync_once") as sync:
             worker(stop)
         client_cls.assert_called_once()
         self.assertEqual(sync.call_count, 2)
@@ -280,18 +297,20 @@ class NotebookTests(unittest.TestCase):
 
     def test_worker_recreates_client_after_failure(self):
         from unittest.mock import patch
+        from app.notebook import reconcile_service
         from app.notebook.reconcile.worker import worker
         stop = Mock()
         stop.is_set.side_effect = [False, False, True]
-        with patch("app.notebook.reconcile.worker.NotebookClient") as client_cls, patch("app.notebook.reconcile.worker.sync_once", side_effect=[RuntimeError("down"), None]):
+        with patch("app.notebook.reconcile.worker.NotebookClient") as client_cls, patch.object(reconcile_service, "sync_once", side_effect=[RuntimeError("down"), None]):
             with self.assertLogs("app.notebook.reconcile.worker", level="WARNING"):
                 worker(stop)
         self.assertEqual(client_cls.call_count, 2)
 
     def test_start_worker_stops_on_event(self):
         from unittest.mock import patch
+        from app.notebook import reconcile_service
         from app.notebook.reconcile.worker import start_worker
-        with patch("app.notebook.reconcile.worker.NotebookClient"), patch("app.notebook.reconcile.worker.sync_once"):
+        with patch("app.notebook.reconcile.worker.NotebookClient"), patch.object(reconcile_service, "sync_once"):
             stop, thread = start_worker()
             self.assertTrue(thread.daemon)
             stop.set()

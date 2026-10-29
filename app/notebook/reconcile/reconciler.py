@@ -8,7 +8,7 @@ from app.notebook.k8s.client import NotebookClient
 from app.notebook.k8s.cr import NotebookCR
 from app.notebook.enums import NotebookDesiredState, NotebookOperation, NotebookState
 from app.notebook.gitlab.provisioner import cleanup, provision, validate_git_secret
-from app.notebook.model import Notebook
+from app.notebook.notebook.model import Notebook
 from app.notebook.k8s.pods import NotebookPods
 from app.notebook.volume.provisioner import delete_volumes, ensure_volumes, validate_volumes_not_mounted
 

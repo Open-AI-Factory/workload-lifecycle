@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 from app.notebook.exception import NotebookOperationError
 from app.notebook.gitlab.secret import GitCredentialSecret
-from app.notebook.model import Notebook
+from app.notebook.notebook.model import Notebook
 from app.notebook.volume.pvc import NotebookPvc
 from app.notebook.gitlab.provisioner import validate_git_secret
 from app.notebook.volume.provisioner import delete_volumes, ensure_volumes

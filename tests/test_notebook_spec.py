@@ -1,8 +1,8 @@
 import test_notebook
 import unittest
 
-from app.notebook.model import Notebook
-from app.notebook.spec import NotebookSpec
+from app.notebook.notebook.model import Notebook
+from app.notebook.notebook.spec import NotebookSpec
 
 
 def stored_spec():

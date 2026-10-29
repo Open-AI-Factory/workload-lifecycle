@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from sqlalchemy import Column, DateTime, JSON, String, Text, func
 from app.core.db import Base
 from app.notebook.enums import NotebookDesiredState, NotebookOperation, NotebookState
-from app.notebook.spec import NotebookSpec
+from app.notebook.notebook.spec import NotebookSpec
 
 
 class Notebook(Base):

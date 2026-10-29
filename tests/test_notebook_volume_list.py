@@ -6,13 +6,14 @@ from fastapi import HTTPException
 from app.notebook.k8s.exception import NotebookApiException
 from app.notebook.workspace import WorkspaceContext
 from app.notebook.volume.pvc import NotebookPvc
-from app.notebook.model import Notebook
-from app.notebook.volume.service import list_volumes
+from app.notebook.notebook.model import Notebook
+from app.notebook import volume_service
 
 
 class VolumeListTests(unittest.TestCase):
     def setUp(self):
         self.db,self.client=Mock(),Mock()
+        self.enterContext(test_notebook.use_session(self.db))
         self.ws=WorkspaceContext("default","ns")
         self.db.scalars.return_value.all.return_value=[]
         self.client.mounted_pvc_names.return_value = set()
@@ -23,7 +24,7 @@ class VolumeListTests(unittest.TestCase):
         self.client.list_wlm_pvcs.return_value=[NotebookPvc(self.pvc)]
 
     def listing(self):
-        return list_volumes(self.db,self.ws,self.client)
+        return volume_service.list_volumes(self.ws,self.client)
 
     def test_lists_only_wlm_managed_pvcs(self):
         self.listing()

@@ -4,8 +4,8 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 from app.core.config import config
-from app.notebook.model import Notebook
-from app.notebook.reconcile.worker import sync_once
+from app.notebook.notebook.model import Notebook
+from app.notebook import reconcile_service
 
 
 def notebook(operation="CREATING", desired="RUNNING", started_seconds_ago=0):
@@ -34,17 +34,14 @@ class SyncOnceTests(unittest.TestCase):
         db, client = Mock(), Mock()
         db.scalar.return_value = locked
         db.scalars.return_value.all.return_value = rows
-        with patch("app.notebook.reconcile.worker.session_factory") as factory, \
-                patch("app.notebook.reconcile.worker.reconcile") as reconcile:
-            factory.return_value.__enter__.return_value = db
-            sync_once(client)
+        with test_notebook.use_session(db), patch("app.notebook.reconcile.service.reconcile") as reconcile:
+            reconcile_service.sync_once(client)
         return db, reconcile
 
     def test_skips_when_other_pod_holds_lock(self):
         db, reconcile = self.run_sync([notebook()], locked=False)
         db.scalars.assert_not_called()
-        reconcile.assert_not_called()
-        db.commit.assert_not_called()
+        reconcile.assert_not_called()   # 잠금만 시도한 빈 트랜잭션은 @transactional_new가 커밋해도 바뀌는 것이 없다
 
     def test_lock_uses_named_key(self):
         db, _ = self.run_sync([])
@@ -57,6 +54,7 @@ class SyncOnceTests(unittest.TestCase):
         self.assertEqual((slow.operation, slow.error), ("FAILED", "OPERATION_TIMEOUT"))
         self.assertEqual(fresh.operation, "CREATING")
         db.commit.assert_called_once()
+        db.remove.assert_called_once()   # @transactional_new가 주기마다 만든 세션을 정리
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from app.notebook.enums import VolumePolicy
 from app.notebook.k8s.client import NotebookClient
-from app.notebook.model import Notebook
+from app.notebook.notebook.model import Notebook
 from app.notebook.volume.pvc import NotebookPvc, pvc_manifest
 from app.notebook.volume.spec import VolumeSpec
 from app.notebook.volume.validator import (validate_deletable, validate_not_mounted_on_restart, validate_pvc_created_by,

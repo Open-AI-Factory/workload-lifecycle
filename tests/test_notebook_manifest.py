@@ -2,7 +2,7 @@ import test_notebook
 import json
 import unittest
 
-from app.notebook.spec import NotebookSpec
+from app.notebook.notebook.spec import NotebookSpec
 from app.notebook.k8s.manifest import notebook_cr_manifest, notebook_prefix
 
 

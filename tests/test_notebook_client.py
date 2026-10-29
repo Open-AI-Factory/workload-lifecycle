@@ -6,7 +6,7 @@ from kubernetes.client.exceptions import ApiException
 from kubernetes.config.config_exception import ConfigException
 from app.core.config import config
 from app.notebook.k8s.client import NotebookClient
-from app.notebook.spec import NotebookSpec
+from app.notebook.notebook.spec import NotebookSpec
 from app.notebook.k8s.cr import STOP, NotebookCR
 from app.notebook.k8s.pods import NotebookPods
 from app.notebook.volume.pvc import NotebookPvc

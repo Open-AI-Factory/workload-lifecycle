@@ -13,13 +13,12 @@ from app.gitlab.client import GitLabClient, GitLabError
 from app.notebook.k8s.exception import NotebookApiException
 from app.notebook.gitlab.secret import GitCredentialSecret
 from app.notebook.gitlab.provisioner import provision, cleanup
-from app.notebook.schema import Create
-from app.notebook.service import prepare
-from app.notebook.mapper import to_notebook_detail
+from app.notebook.notebook.schema import Create
+from app.notebook import image_service, notebook_service, reconcile_service
+from app.notebook.notebook.mapper import to_notebook_detail
 from app.notebook.reconcile.reconciler import reconcile
 from app.notebook.exception import NotebookOperationError
-from app.notebook.reconcile.worker import sync_once
-from app.notebook.model import Notebook
+from app.notebook.notebook.model import Notebook
 from datetime import datetime, timezone
 from app.endpoint.notebook import notebook_router
 
@@ -44,7 +43,7 @@ class GitLabWorkflowTests(unittest.TestCase):
         gl = Mock()
         gl.find_project.return_value = project
         with patch("app.notebook.gitlab.service.GitLabClient", return_value=gl):
-            return prepare(self.request(git), [{"value": "allowed-image", "ide": "jupyter"}])[1]
+            return notebook_service.prepare(self.request(git), [{"value": "allowed-image", "ide": "jupyter"}])[1]
 
     def existing(self, **overrides):
         project = {"id": 42, "name": "Existing", "path": "Existing-Repo", "path_with_namespace": "default/Existing-Repo",
@@ -157,11 +156,11 @@ class GitLabWorkflowTests(unittest.TestCase):
         gl = Mock()
         with patch("app.notebook.gitlab.service.GitLabClient", return_value=gl):
             gl.find_project.return_value = None
-            prepare(self.request(), [{"value": "allowed-image", "ide": "jupyter"}])
+            notebook_service.prepare(self.request(), [{"value": "allowed-image", "ide": "jupyter"}])
             gl.find_project.assert_called_once_with("default/training")
             gl.find_project.side_effect = GitLabError("GITLAB_CONNECTION_FAILED")
             with self.assertRaises(HTTPException) as caught:
-                prepare(self.request(), [{"value": "allowed-image", "ide": "jupyter"}])
+                notebook_service.prepare(self.request(), [{"value": "allowed-image", "ide": "jupyter"}])
         self.assertEqual((caught.exception.status_code, caught.exception.detail), (503, "GITLAB_UNAVAILABLE"))
 
     def test_provision_fills_default_branch_when_ref_omitted(self):
@@ -438,10 +437,9 @@ class GitLabWorkflowTests(unittest.TestCase):
         db.scalar.return_value = True
         db.scalars.return_value.all.return_value = [row]
         client.get_notebook_cr.side_effect = GitLabError("fake-sensitive-response")
-        with patch("app.notebook.reconcile.worker.session_factory") as factory:
-            factory.return_value.__enter__.return_value = db
-            with self.assertLogs("app.notebook.reconcile.worker", level="WARNING") as logs:
-                sync_once(client)
+        with test_notebook.use_session(db):
+            with self.assertLogs("app.notebook.reconcile.service", level="WARNING") as logs:
+                reconcile_service.sync_once(client)
         self.assertEqual(row.error, "GITLAB_REQUEST_FAILED")
         self.assertEqual(row.operation, "FAILED")
         self.assertNotIn("fake-sensitive-response", str(logs.output))
@@ -456,10 +454,9 @@ class GitLabWorkflowTests(unittest.TestCase):
             db.scalar.return_value = True
             db.scalars.return_value.all.return_value = [row]
             client.get_notebook_cr.side_effect = error
-            with patch("app.notebook.reconcile.worker.session_factory") as factory:
-                factory.return_value.__enter__.return_value = db
-                with self.assertLogs("app.notebook.reconcile.worker", level="WARNING") as logs:
-                    sync_once(client)
+            with test_notebook.use_session(db):
+                with self.assertLogs("app.notebook.reconcile.service", level="WARNING") as logs:
+                    reconcile_service.sync_once(client)
             self.assertEqual((row.operation, row.error), ("DELETE_FAILED", expected))
             self.assertNotIn("fake-upstream-body", str(logs.output))
 
@@ -477,7 +474,7 @@ class GitLabWorkflowTests(unittest.TestCase):
         row = self.row()
         row.workspace_id, row.created_at = "default", datetime.now(timezone.utc)
         row.conditions, row.error = [], None
-        with patch("app.endpoint.notebook.action", return_value=to_notebook_detail(row)) as action:
+        with patch.object(notebook_service, "action", return_value=to_notebook_detail(row)) as action:
             response = TestClient(app).delete("/api/notebooks/nb-test")
         self.assertEqual(response.status_code, 202)
         action.assert_called_once_with("nb-test", "DELETED", {})
@@ -485,7 +482,7 @@ class GitLabWorkflowTests(unittest.TestCase):
     def test_endpoints_do_not_require_authorization_header(self):
         app = FastAPI()
         app.include_router(notebook_router)
-        with patch("app.notebook.image.service.images", return_value=[]):
+        with patch.object(image_service, "images", return_value=[]):
             response = TestClient(app).get("/api/notebook-images")
         self.assertEqual(response.status_code, 200)
 

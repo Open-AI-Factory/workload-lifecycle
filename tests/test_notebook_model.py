@@ -1,7 +1,7 @@
 import test_notebook
 import unittest
 
-from app.notebook.model import Notebook
+from app.notebook.notebook.model import Notebook
 
 
 def notebook(state="RUNNING", operation="NONE", desired="RUNNING", spec=None):

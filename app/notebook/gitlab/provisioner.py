@@ -9,7 +9,7 @@ from app.notebook.gitlab.spec import GitSpec
 from app.notebook.gitlab.validator import (validate_managed_group, validate_notebook_secret, validate_reusable_secret,
                                            validate_secret_owner, validate_selected_project)
 from app.notebook.k8s.client import NotebookClient
-from app.notebook.model import Notebook
+from app.notebook.notebook.model import Notebook
 
 
 def provision(row: Notebook, client: NotebookClient, gitlab: GitLabClient | None = None) -> None:

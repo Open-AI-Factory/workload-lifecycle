@@ -6,9 +6,9 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 from app.core.config import config
-from app.notebook.schema import Resources
-from app.notebook.model import Notebook
-from app.notebook.validator import (validate_access_ready, validate_action, validate_git_image, validate_launch,
+from app.notebook.notebook.schema import Resources
+from app.notebook.notebook.model import Notebook
+from app.notebook.notebook.validator import (validate_access_ready, validate_action, validate_git_image, validate_launch,
                                     validate_notebook_found, validate_resource_limits)
 from app.notebook.volume.validator import validate_volume_options
 

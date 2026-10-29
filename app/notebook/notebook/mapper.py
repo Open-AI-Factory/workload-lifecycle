@@ -4,9 +4,9 @@ from urllib.parse import quote, urlencode, urlsplit
 from app.core.config import config
 from app.notebook.enums import Ide, NotebookDesiredState, NotebookOperation, NotebookState
 from app.notebook.gitlab.spec import GitSpec
-from app.notebook.model import Notebook
-from app.notebook.schema import Create
-from app.notebook.spec import NotebookSpec
+from app.notebook.notebook.model import Notebook
+from app.notebook.notebook.schema import Create
+from app.notebook.notebook.spec import NotebookSpec
 from app.notebook.workspace import WorkspaceContext
 
 # Kubeflow Jupyter 이미지는 홈(/home/jovyan)을 노트북 루트(--notebook-dir)로 띄운다

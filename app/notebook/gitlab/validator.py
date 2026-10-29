@@ -13,7 +13,7 @@ from app.notebook.gitlab.links import ProjectLinks
 from app.notebook.gitlab.project import GitLabProject
 from app.notebook.gitlab.secret import GitCredentialSecret
 from app.notebook.gitlab.spec import GitSpec
-from app.notebook.model import Notebook
+from app.notebook.notebook.model import Notebook
 
 
 def validate_project(source: str, project: GitLabProject | None) -> None:

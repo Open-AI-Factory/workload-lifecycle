@@ -9,7 +9,7 @@ from app.notebook.enums import Ide
 from app.notebook.gitlab.secret import ASKPASS_KEY, GIT_AUTH_DIR
 from app.notebook.gitlab.spec import GitSpec
 from app.notebook.k8s.labels import NOTEBOOK_LABEL
-from app.notebook.spec import NotebookSpec, ResourceSpec
+from app.notebook.notebook.spec import NotebookSpec, ResourceSpec
 from app.notebook.volume.spec import VolumeSpec
 
 # Kubeflow 노트북 이미지가 여는 포트. notebook-controller가 이 포트로 Service를 만든다

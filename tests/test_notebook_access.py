@@ -3,8 +3,8 @@ import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 from app.core.config import config
-from app.notebook.mapper import to_notebook_access
-from app.notebook.model import Notebook
+from app.notebook.notebook.mapper import to_notebook_access
+from app.notebook.notebook.model import Notebook
 
 
 class AccessTests(unittest.TestCase):

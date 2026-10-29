@@ -29,7 +29,7 @@ from app.notebook.gitlab.secret import GitCredentialSecret
 from app.notebook.k8s.labels import NOTEBOOK_LABEL
 from app.notebook.k8s.manifest import notebook_cr_manifest, notebook_prefix
 from app.notebook.k8s.pods import NotebookPods
-from app.notebook.spec import NotebookSpec
+from app.notebook.notebook.spec import NotebookSpec
 from app.notebook.volume.pvc import NotebookPvc
 
 

@@ -4,8 +4,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from fastapi import HTTPException
 from app.notebook.image.mapper import to_image_options
-from app.notebook.image.service import images
-from app.notebook.spec import NotebookSpec
+from app.notebook import image_service
+from app.notebook.notebook.spec import NotebookSpec
 from app.notebook.k8s.manifest import notebook_cr_manifest
 from app.notebook.k8s.exception import NotebookApiException
 from app.notebook.gitlab.schema import Git
@@ -40,26 +40,26 @@ class IntegrationTests(unittest.TestCase):
         cm = SimpleNamespace(data={"spawner_ui_config.yaml": CONFIG})
         client.list_config_maps.return_value = [cm, cm]
         with self.assertRaises(HTTPException):
-            images(client)
+            image_service.images(client)
 
     def test_configmap_loaded(self):
         client = Mock()
         client.list_config_maps.return_value = [SimpleNamespace(data={"spawner_ui_config.yaml": CONFIG})]
-        self.assertEqual(images(client)[0]["value"], "jupyter:v1")
+        self.assertEqual(image_service.images(client)[0]["value"], "jupyter:v1")
         client.list_config_maps.assert_called_once_with(config.NOTEBOOK_CONFIGMAP_NAMESPACE, config.NOTEBOOK_CONFIGMAP_SELECTOR)
 
     def test_named_configmap_is_read_directly(self):
         client = Mock()
         client.read_config_map.return_value = SimpleNamespace(data={"spawner_ui_config.yaml": CONFIG})
         with patch.object(config, "NOTEBOOK_CONFIGMAP_NAME", "spawner"):
-            self.assertEqual(images(client)[0]["value"], "jupyter:v1")
+            self.assertEqual(image_service.images(client)[0]["value"], "jupyter:v1")
         client.read_config_map.assert_called_once_with(config.NOTEBOOK_CONFIGMAP_NAMESPACE, "spawner")
 
     def test_configmap_failure_is_503(self):
         client = Mock()
         client.list_config_maps.side_effect = NotebookApiException()
         with self.assertRaises(HTTPException) as caught:
-            images(client)
+            image_service.images(client)
         self.assertEqual(caught.exception.detail, "NOTEBOOK_IMAGE_CATALOG_UNAVAILABLE")
 
     def test_managed_git_contract(self):

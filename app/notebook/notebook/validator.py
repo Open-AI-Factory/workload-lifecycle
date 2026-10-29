@@ -3,8 +3,8 @@ from fastapi import HTTPException
 
 from app.core.config import config
 from app.notebook.enums import NotebookDesiredState, NotebookOperation, NotebookState
-from app.notebook.model import Notebook
-from app.notebook.schema import Resources
+from app.notebook.notebook.model import Notebook
+from app.notebook.notebook.schema import Resources
 
 
 def validate_resource_limits(resources: Resources) -> None:
