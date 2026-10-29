@@ -9,7 +9,8 @@ from fastapi import HTTPException
 
 from app.core.config import config
 from app.core.db import transactional
-from app.gitlab.client import GitLabError, token_policy
+from app.gitlab.client import token_policy
+from app.gitlab.client_exception import GitLabError
 from app.notebook.enums import NotebookDesiredState
 from app.notebook.gitlab.author import git_author
 from app.notebook.gitlab.mapper import to_git_spec

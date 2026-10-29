@@ -1,7 +1,7 @@
 import test_notebook
 import unittest
 
-from app.notebook.gitlab.project import GitLabProject
+from app.gitlab.project import GitLabProject
 
 
 def project(**raw):

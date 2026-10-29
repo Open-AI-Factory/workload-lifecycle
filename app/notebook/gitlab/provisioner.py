@@ -3,7 +3,8 @@
 저장소(필요하면 관리 그룹까지) 확인·생성, 브랜치 push 허용, Notebook별 프로젝트 액세스 토큰 발급과
 그 토큰을 담은 Git Secret 관리를 한다. Secret 구조(라벨·annotation·data 키)는 gitlab/secret.py에 있다.
 """
-from app.gitlab.client import GitLabClient, GitLabError, token_policy
+from app.gitlab.client import GitLabClient, token_policy
+from app.gitlab.client_exception import GitLabError
 from app.notebook.gitlab.secret import GitCredentialSecret, git_secret_manifest
 from app.notebook.gitlab.spec import GitSpec
 from app.notebook.gitlab.validator import (validate_managed_group, validate_notebook_secret, validate_reusable_secret,

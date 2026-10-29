@@ -11,7 +11,8 @@ from app.notebook.k8s.exception import NotebookApiException
 from app.notebook.gitlab.schema import Git
 from app.notebook.gitlab.secret import GitCredentialSecret
 from app.notebook.gitlab.provisioner import provision, cleanup
-from app.gitlab.client import GitLabClient, GitLabError
+from app.gitlab.client import GitLabClient
+from app.gitlab.client_exception import GitLabError
 from app.core.config import config
 from pydantic import ValidationError
 

@@ -6,7 +6,7 @@ import logging
 
 from app.core.config import config
 from app.core.db import transactional_new
-from app.gitlab.client import GitLabError
+from app.gitlab.client_exception import GitLabError
 from app.notebook.exception import NotebookOperationError
 from app.notebook.k8s.client import NotebookClient
 from app.notebook.notebook.model import Notebook

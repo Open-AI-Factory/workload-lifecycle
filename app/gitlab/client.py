@@ -1,21 +1,9 @@
 from datetime import datetime, timezone, timedelta
 from urllib.parse import quote, urlsplit
 import requests
+
 from app.core.config import config
-
-
-class GitLabError(Exception):
-    CODES = {"GITLAB_NOT_CONFIGURED", "GITLAB_REQUEST_FAILED", "GITLAB_CONNECTION_FAILED",
-             "GITLAB_GROUP_NOT_FOUND", "GITLAB_GROUP_CREATE_FAILED", "GITLAB_GROUP_PATH_MISMATCH",
-             "GITLAB_NAMESPACE_NOT_CONFIGURED", "GITLAB_NAMESPACE_MISMATCH", "GITLAB_PROJECT_NOT_FOUND",
-             "GITLAB_PROJECT_CREATE_FAILED", "GITLAB_PROJECT_PATH_MISMATCH", "GITLAB_CLONE_URL_MISMATCH",
-             "GITLAB_TOKEN_POLICY_NOT_CONFIGURED", "GITLAB_TOKEN_LIST_INVALID",
-             "GITLAB_TOKEN_CREATE_FAILED", "GITLAB_TOKEN_REVOKE_FAILED", "GITLAB_PROJECT_LIST_INVALID",
-             "GITLAB_BRANCH_PROTECT_FAILED"}
-
-    def __init__(self, code):
-        self.code = code if code in self.CODES else "GITLAB_REQUEST_FAILED"
-        super().__init__(self.code)
+from app.gitlab.client_exception import GitLabError
 
 
 def token_policy(access_level=None, ttl_days=None):

@@ -7,8 +7,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app.core.config import config
-from app.gitlab.client import GitLabClient, GitLabError
-from app.notebook.gitlab.project import GitLabProject
+from app.gitlab.client import GitLabClient
+from app.gitlab.client_exception import GitLabError
+from app.gitlab.project import GitLabProject
 from app.notebook.gitlab.links import ProjectLinks
 from app.notebook.gitlab.repository import GitLabRepository
 from app.notebook import gitlab_service, image_service, notebook_service, volume_service

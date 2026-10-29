@@ -9,7 +9,8 @@ from pydantic import SecretStr
 import requests
 
 from app.core.config import config
-from app.gitlab.client import GitLabClient, GitLabError
+from app.gitlab.client import GitLabClient
+from app.gitlab.client_exception import GitLabError
 from app.notebook.k8s.exception import NotebookApiException
 from app.notebook.gitlab.secret import GitCredentialSecret
 from app.notebook.gitlab.provisioner import provision, cleanup

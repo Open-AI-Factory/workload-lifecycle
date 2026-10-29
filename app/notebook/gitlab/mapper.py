@@ -1,7 +1,7 @@
 """GitLab 매핑: 프로젝트 → 저장소 목록 응답(NotebookRepositorySummary), Git 요청 → 저장할 spec.git."""
 from app.core.config import config
+from app.gitlab.project import GitLabProject
 from app.notebook.enums import ResourceSource
-from app.notebook.gitlab.project import GitLabProject
 from app.notebook.gitlab.schema import Git
 
 # Workspace 볼륨 안의 clone 디렉터리 (요청으로 받지 않고 고정)

@@ -1,7 +1,7 @@
 """GitLab 프로젝트(저장소) 조회 결과.
 
 GitLab API가 돌려준 프로젝트 dict에서 경로·기본 브랜치·보관·삭제 예약 여부를 읽는 일은 이 클래스에서만 한다.
-NotebookPvc(volume/pvc.py)·GitCredentialSecret(gitlab/secret.py)과 같은 방식이다.
+Notebook 등 GitLab 저장소를 다루는 도메인이 함께 쓴다.
 """
 from dataclasses import dataclass
 
@@ -16,12 +16,12 @@ class GitLabProject:
 
     @property
     def full_path(self) -> str:
-        """관리 그룹을 포함한 전체 경로 (GitLab의 실제 대소문자). 예: default/notebook-test"""
+        """그룹을 포함한 전체 경로 (GitLab의 실제 대소문자). 예: default/notebook-test"""
         return self.raw["path_with_namespace"]
 
     @property
     def path(self) -> str:
-        """관리 그룹 아래 저장소 경로 (생성 요청의 projectName)"""
+        """그룹 아래 저장소 경로 (전체 경로의 마지막 부분)"""
         return self.raw.get("path") or self.full_path.rsplit("/", 1)[-1]
 
     @property

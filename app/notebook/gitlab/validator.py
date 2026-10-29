@@ -6,11 +6,11 @@
 from fastapi import HTTPException
 
 from app.core.config import config
-from app.gitlab.client import GitLabError
+from app.gitlab.client_exception import GitLabError
+from app.gitlab.project import GitLabProject
 from app.notebook.enums import ResourceSource
 from app.notebook.exception import NotebookOperationError
 from app.notebook.gitlab.links import ProjectLinks
-from app.notebook.gitlab.project import GitLabProject
 from app.notebook.gitlab.secret import GitCredentialSecret
 from app.notebook.gitlab.spec import GitSpec
 from app.notebook.notebook.model import Notebook

@@ -4,10 +4,11 @@ import re
 from fastapi import HTTPException
 
 from app.core.config import config
-from app.gitlab.client import GitLabClient, GitLabError
+from app.gitlab.client import GitLabClient
+from app.gitlab.client_exception import GitLabError
+from app.gitlab.project import GitLabProject
 from app.notebook.exception import unavailable_as_503
 from app.notebook.gitlab.mapper import to_repository_summary
-from app.notebook.gitlab.project import GitLabProject
 from app.notebook.gitlab.repository import GitLabRepository
 from app.notebook.gitlab.validator import validate_project_free
 

@@ -3,7 +3,7 @@ import unittest
 
 from fastapi import HTTPException
 
-from app.gitlab.client import GitLabError
+from app.gitlab.client_exception import GitLabError
 from app.notebook.exception import unavailable_as_503
 
 
