@@ -8,6 +8,7 @@ PVC에는 Notebook CR의 ownerReference를 일부러 달지 않는다 (CR을 지
 - 조회(get_/read_/list_/exists_)는 값을 돌려준다. 단건 조회는 없으면 None, exists_는 bool.
 - 명령(create_/delete_/set_/clear_)은 반환값이 없고 멱등이다. 이미 있으면(409)·이미 없으면(404) 조용히 넘어간다.
   결과(사라졌는지 등)는 호출한 쪽이 다음 주기에 조회로 확인한다.
+- 모든 호출에 타임아웃(_REQUEST_TIMEOUT)을 건다. API 서버가 응답하지 않아도 reconcile 워커·API 요청이 무한정 멈추지 않게 한다.
 - Kubernetes 오류는 NotebookApiException/NotebookConnectException으로 바꾼다(응답 본문은 노출하지 않음).
   예외: is_route_ready는 준비 여부 판정용이라 실패를 False로 돌려주고 원인(상태 코드)만 로그에 남긴다.
 """
@@ -52,7 +53,9 @@ class _GroupVersionResource(NamedTuple):
 
 _NOTEBOOK_GVR = _GroupVersionResource("kubeflow.org", "v1", "notebooks")
 _VIRTUAL_SERVICE_GVR = _GroupVersionResource("networking.istio.io", "v1beta1", "virtualservices")
-_REQUEST_TIMEOUT_SECONDS = 10
+# (연결, 읽기) 초. 읽기는 응답 전체가 아니라 데이터가 끊긴 시간 기준이다.
+# 숫자 하나를 넘기면 kubernetes client가 전체 요청 시간으로 보므로 튜플로 둔다
+_REQUEST_TIMEOUT = (config.NOTEBOOK_K8S_CONNECT_TIMEOUT, config.NOTEBOOK_K8S_READ_TIMEOUT)
 
 
 def _wrap_notebook_error[**P, R](func: Callable[P, R]) -> Callable[P, R]:
@@ -131,7 +134,8 @@ class NotebookClient:
     @_wrap_notebook_error
     def get_notebook_cr(self, ns: str, name: str) -> NotebookCR | None:
         """Notebook CR 조회. 없으면 None"""
-        raw = _or_none(self._custom.get_namespaced_custom_object, **_NOTEBOOK_GVR.kwargs(ns, name))
+        raw = _or_none(self._custom.get_namespaced_custom_object, **_NOTEBOOK_GVR.kwargs(ns, name),
+                       _request_timeout=_REQUEST_TIMEOUT)
         return None if raw is None else NotebookCR(raw)
 
 
@@ -139,7 +143,7 @@ class NotebookClient:
     def create_notebook_cr(self, ns: str, name: str, spec: NotebookSpec, git_image: str) -> None:
         """Notebook CR 생성. 이미 있으면 무시. PVC·Git Secret 준비는 호출 전에 끝나 있어야 한다"""
         _ignore_conflict(self._custom.create_namespaced_custom_object, **_NOTEBOOK_GVR.kwargs(ns),
-                         body=notebook_cr_manifest(name, ns, spec, git_image))
+                         body=notebook_cr_manifest(name, ns, spec, git_image), _request_timeout=_REQUEST_TIMEOUT)
 
 
     @_wrap_notebook_error
@@ -160,26 +164,29 @@ class NotebookClient:
     def _patch_stop(self, ns: str, name: str, value: str | None) -> None:
         """중지 annotation 값을 merge patch로 바꾼다. None이면 annotation이 지워진다"""
         self._custom.patch_namespaced_custom_object(**_NOTEBOOK_GVR.kwargs(ns, name),
-                                                    body={"metadata": {"annotations": {STOP: value}}})
+                                                    body={"metadata": {"annotations": {STOP: value}}},
+                                                    _request_timeout=_REQUEST_TIMEOUT)
 
 
     @_wrap_notebook_error
     def delete_notebook_cr(self, ns: str, name: str) -> None:
         """Notebook CR 삭제. 이미 없으면 무시"""
         _or_none(self._custom.delete_namespaced_custom_object, **_NOTEBOOK_GVR.kwargs(ns, name),
-                 body=k8s_client.V1DeleteOptions(propagation_policy="Foreground"))
+                 body=k8s_client.V1DeleteOptions(propagation_policy="Foreground"), _request_timeout=_REQUEST_TIMEOUT)
 
 
     @_wrap_notebook_error
     def list_notebook_pods(self, ns: str, name: str) -> NotebookPods:
         """해당 Notebook의 Pod 목록 (종료 중인 Pod 포함)"""
-        return NotebookPods(self._core.list_namespaced_pod(ns, label_selector=f"{NOTEBOOK_LABEL}={name}").items)
+        return NotebookPods(self._core.list_namespaced_pod(ns, label_selector=f"{NOTEBOOK_LABEL}={name}",
+                                                           _request_timeout=_REQUEST_TIMEOUT).items)
 
 
     @_wrap_notebook_error
     def exists_notebook_pods(self, ns: str, name: str) -> bool:
         """해당 Notebook의 Pod가 하나라도 남아 있는지 (종료 중인 Pod 포함). 1개만 조회한다"""
-        return bool(self._core.list_namespaced_pod(ns, label_selector=f"{NOTEBOOK_LABEL}={name}", limit=1).items)
+        return bool(self._core.list_namespaced_pod(ns, label_selector=f"{NOTEBOOK_LABEL}={name}", limit=1,
+                                                  _request_timeout=_REQUEST_TIMEOUT).items)
 
 
     @_wrap_notebook_error
@@ -187,7 +194,7 @@ class NotebookClient:
         """Pod 종료 유예시간 0으로 삭제 (강제 삭제 전용). 이미 없으면 무시"""
         for pod_name in pod_names:
             _or_none(self._core.delete_namespaced_pod, pod_name, ns,
-                     body=k8s_client.V1DeleteOptions(grace_period_seconds=0))
+                     body=k8s_client.V1DeleteOptions(grace_period_seconds=0), _request_timeout=_REQUEST_TIMEOUT)
 
 
     def is_route_ready(self, ns: str, name: str) -> bool:
@@ -203,7 +210,7 @@ class NotebookClient:
     @_route_check_step("service")
     def _exists_service(self, ns: str, name: str) -> bool:
         """notebook-controller가 만든 Service (이름은 Notebook 이름과 같음). 없으면 404 → False"""
-        self._core.read_namespaced_service(name, ns, _request_timeout=_REQUEST_TIMEOUT_SECONDS)
+        self._core.read_namespaced_service(name, ns, _request_timeout=_REQUEST_TIMEOUT)
         return True
 
 
@@ -211,7 +218,7 @@ class NotebookClient:
     def _exists_ready_endpoint(self, ns: str, name: str) -> bool:
         """Service 뒤에 트래픽을 받을 준비가 된 Pod 엔드포인트가 있는지"""
         slices = self._discovery.list_namespaced_endpoint_slice(ns, label_selector=f"kubernetes.io/service-name={name}",
-                                                                _request_timeout=_REQUEST_TIMEOUT_SECONDS).items
+                                                                _request_timeout=_REQUEST_TIMEOUT).items
         return any(_is_endpoint_ready(endpoint) for endpoint_slice in slices for endpoint in endpoint_slice.endpoints or [])
 
 
@@ -219,14 +226,14 @@ class NotebookClient:
     def _exists_virtual_service_route(self, ns: str, name: str) -> bool:
         """notebook-controller가 만든 VirtualService(notebook-{ns}-{name})가 /notebook/{ns}/{name}/ 경로를 라우팅하는지"""
         virtual_service = self._custom.get_namespaced_custom_object(**_VIRTUAL_SERVICE_GVR.kwargs(ns, f"notebook-{ns}-{name}"),
-                                                                    _request_timeout=_REQUEST_TIMEOUT_SECONDS)
+                                                                    _request_timeout=_REQUEST_TIMEOUT)
         return _routes_path(virtual_service, notebook_prefix(ns, name) + "/")
 
 
     @_wrap_notebook_error
     def read_pvc(self, ns: str, name: str) -> NotebookPvc | None:
         """PVC 조회. 없으면 None"""
-        raw = _or_none(self._core.read_namespaced_persistent_volume_claim, name, ns, _request_timeout=_REQUEST_TIMEOUT_SECONDS)
+        raw = _or_none(self._core.read_namespaced_persistent_volume_claim, name, ns, _request_timeout=_REQUEST_TIMEOUT)
         return None if raw is None else NotebookPvc(raw)
 
 
@@ -234,21 +241,22 @@ class NotebookClient:
     def list_wlm_pvcs(self, ns: str) -> list[NotebookPvc]:
         """WLM이 만든(NOTEBOOK_LABEL이 붙은) PVC 목록"""
         items = self._core.list_namespaced_persistent_volume_claim(ns, label_selector=NOTEBOOK_LABEL,
-                                                                   _request_timeout=_REQUEST_TIMEOUT_SECONDS).items
+                                                                   _request_timeout=_REQUEST_TIMEOUT).items
         return [NotebookPvc(raw) for raw in items]
 
 
     @_wrap_notebook_error
     def notebook_pvc_names(self, ns: str) -> set[str]:
         """namespace의 Notebook CR(정지된 것 포함)이 참조하는 PVC 이름들"""
-        crs = self._custom.list_namespaced_custom_object(**_NOTEBOOK_GVR.kwargs(ns)).get("items") or []
+        crs = self._custom.list_namespaced_custom_object(**_NOTEBOOK_GVR.kwargs(ns),
+                                                         _request_timeout=_REQUEST_TIMEOUT).get("items") or []
         return {name for raw in crs for name in NotebookCR(raw).pvc_names}
 
 
     @_wrap_notebook_error
     def mounted_pvc_names(self, ns: str) -> set[str]:
         """namespace의 Pod가 지금 마운트하고 있는 PVC 이름들 (WLM 외 Pod 포함)"""
-        pods = self._core.list_namespaced_pod(ns, _request_timeout=_REQUEST_TIMEOUT_SECONDS).items
+        pods = self._core.list_namespaced_pod(ns, _request_timeout=_REQUEST_TIMEOUT).items
         return {volume.persistent_volume_claim.claim_name
                 for pod in pods for volume in pod.spec.volumes or [] if volume.persistent_volume_claim}
 
@@ -256,44 +264,44 @@ class NotebookClient:
     @_wrap_notebook_error
     def create_pvc(self, ns: str, body: dict) -> None:
         """PVC 생성. 이미 있으면 무시"""
-        _ignore_conflict(self._core.create_namespaced_persistent_volume_claim, ns, body)
+        _ignore_conflict(self._core.create_namespaced_persistent_volume_claim, ns, body, _request_timeout=_REQUEST_TIMEOUT)
 
 
     @_wrap_notebook_error
     def delete_pvc(self, ns: str, name: str) -> None:
         """PVC 삭제 요청. 이미 없으면 무시. 보호 finalizer 때문에 바로 사라지지 않을 수 있다(조회로 확인)"""
-        _or_none(self._core.delete_namespaced_persistent_volume_claim, name, ns)
+        _or_none(self._core.delete_namespaced_persistent_volume_claim, name, ns, _request_timeout=_REQUEST_TIMEOUT)
 
 
     @_wrap_notebook_error
     def read_secret(self, ns: str, name: str) -> GitCredentialSecret | None:
         """Git 인증 Secret 조회. 없으면 None"""
-        raw = _or_none(self._core.read_namespaced_secret, name, ns)
+        raw = _or_none(self._core.read_namespaced_secret, name, ns, _request_timeout=_REQUEST_TIMEOUT)
         return None if raw is None else GitCredentialSecret(raw)
 
 
     @_wrap_notebook_error
     def create_secret(self, ns: str, body: dict) -> None:
         """Secret 생성. 이미 있으면 409 그대로 오류 (토큰 값이 다른 Secret을 덮지 않기 위해 호출 쪽에서 판단)"""
-        self._core.create_namespaced_secret(ns, body)
+        self._core.create_namespaced_secret(ns, body, _request_timeout=_REQUEST_TIMEOUT)
 
 
     @_wrap_notebook_error
     def delete_secret(self, ns: str, name: str) -> None:
         """Secret 삭제. 이미 없으면 무시"""
-        _or_none(self._core.delete_namespaced_secret, name, ns)
+        _or_none(self._core.delete_namespaced_secret, name, ns, _request_timeout=_REQUEST_TIMEOUT)
 
 
     @_wrap_notebook_error
     def read_config_map(self, ns: str, name: str) -> V1ConfigMap:
         """ConfigMap 조회 (이미지 카탈로그용). 없으면 오류"""
-        return self._core.read_namespaced_config_map(name, ns)
+        return self._core.read_namespaced_config_map(name, ns, _request_timeout=_REQUEST_TIMEOUT)
 
 
     @_wrap_notebook_error
     def list_config_maps(self, ns: str, label_selector: str) -> list[V1ConfigMap]:
         """label selector에 맞는 ConfigMap 목록 (이미지 카탈로그용)"""
-        return self._core.list_namespaced_config_map(ns, label_selector=label_selector).items
+        return self._core.list_namespaced_config_map(ns, label_selector=label_selector, _request_timeout=_REQUEST_TIMEOUT).items
 
 
 def _is_endpoint_ready(endpoint: V1Endpoint) -> bool:

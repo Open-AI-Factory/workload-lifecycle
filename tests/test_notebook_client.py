@@ -146,7 +146,7 @@ class NotebookCommandTests(unittest.TestCase):
 
     def test_delete_pvc_requests_deletion(self):
         self.client.delete_pvc("ns", "code")
-        self.client._core.delete_namespaced_persistent_volume_claim.assert_called_once_with("code", "ns")
+        self.client._core.delete_namespaced_persistent_volume_claim.assert_called_once_with("code", "ns", _request_timeout=(5, 30))
         self.client._core.read_namespaced_persistent_volume_claim.assert_not_called()   # 판단은 호출 쪽
 
     def test_delete_failure_is_wrapped(self):
@@ -158,7 +158,8 @@ class NotebookCommandTests(unittest.TestCase):
         self.client._custom.get_namespaced_custom_object.return_value = {}
         self.client.get_notebook_cr("ns", "nb")
         self.assertEqual(self.client._custom.get_namespaced_custom_object.call_args.kwargs,
-                         {"group": "kubeflow.org", "version": "v1", "namespace": "ns", "plural": "notebooks", "name": "nb"})
+                         {"group": "kubeflow.org", "version": "v1", "namespace": "ns", "plural": "notebooks", "name": "nb",
+                          "_request_timeout": (5, 30)})
         self.client.create_notebook_cr("ns", "nb", NotebookSpec(self.spec), "git")
         create = self.client._custom.create_namespaced_custom_object.call_args.kwargs
         self.assertNotIn("name", create)
@@ -180,9 +181,43 @@ class NotebookCommandTests(unittest.TestCase):
         self.client._core.list_namespaced_pod.return_value = S(items=[S()])
         self.assertTrue(self.client.exists_notebook_pods("ns", "nb"))
         self.assertEqual(self.client._core.list_namespaced_pod.call_args.kwargs,
-                         {"label_selector": "wlm-notebook=nb", "limit": 1})
+                         {"label_selector": "wlm-notebook=nb", "limit": 1, "_request_timeout": (5, 30)})
         self.client._core.list_namespaced_pod.return_value = S(items=[])
         self.assertFalse(self.client.exists_notebook_pods("ns", "nb"))
+
+    def test_every_kubernetes_call_has_timeout(self):
+        # 타임아웃이 없으면 API 서버가 응답하지 않을 때 reconcile 워커·API 요청이 무한정 멈춘다
+        self.client._custom.get_namespaced_custom_object.return_value = {}
+        self.client._custom.list_namespaced_custom_object.return_value = {}
+        self.client._core.list_namespaced_pod.return_value = S(items=[])
+        self.client._core.list_namespaced_persistent_volume_claim.return_value = S(items=[])
+        calls = [lambda: self.client.get_notebook_cr("ns", "nb"),
+                 lambda: self.client.create_notebook_cr("ns", "nb", NotebookSpec(self.spec), "git"),
+                 lambda: self.client.set_stop_annotation("ns", "nb"),
+                 lambda: self.client.clear_stop_annotation("ns", "nb"),
+                 lambda: self.client.delete_notebook_cr("ns", "nb"),
+                 lambda: self.client.list_notebook_pods("ns", "nb"),
+                 lambda: self.client.exists_notebook_pods("ns", "nb"),
+                 lambda: self.client.force_delete_pods("ns", ["pod"]),
+                 lambda: self.client.is_route_ready("ns", "nb"),
+                 lambda: self.client.read_pvc("ns", "code"),
+                 lambda: self.client.list_wlm_pvcs("ns"),
+                 lambda: self.client.notebook_pvc_names("ns"),
+                 lambda: self.client.mounted_pvc_names("ns"),
+                 lambda: self.client.create_pvc("ns", {}),
+                 lambda: self.client.delete_pvc("ns", "code"),
+                 lambda: self.client.read_secret("ns", "nb-git"),
+                 lambda: self.client.create_secret("ns", {}),
+                 lambda: self.client.delete_secret("ns", "nb-git"),
+                 lambda: self.client.read_config_map("ns", "cm"),
+                 lambda: self.client.list_config_maps("ns", "app=x")]
+        for call in calls:
+            call()
+        made = [c for api in (self.client._core, self.client._custom, self.client._discovery)
+                for c in api.mock_calls if c[0] and "." not in c[0]]
+        self.assertGreaterEqual(len(made), len(calls))
+        for name, _, kwargs in made:
+            self.assertEqual(kwargs.get("_request_timeout"), (5, 30), name)
 
     def test_stop_and_start_toggle_annotation(self):
         self.client.set_stop_annotation("ns", "nb")
