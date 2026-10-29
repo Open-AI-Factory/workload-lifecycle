@@ -3,7 +3,7 @@ from http import HTTPStatus
 from app.core.exception import CustomException
 
 
-class KFPTemplateValidationExcepion(CustomException):
+class KFPTemplateValidationException(CustomException):
     code = HTTPStatus.UNPROCESSABLE_ENTITY
     error_code = 4000
     message = "Invalid KFP Template content"
@@ -18,13 +18,13 @@ class NotFoundParentKFPTemplateException(CustomException):
     message = "There is no parent KFP template"
 
 
-class MismatchKFPNamesapceException(CustomException):
+class MismatchKFPNamespaceException(CustomException):
     code = HTTPStatus.CONFLICT
     error_code = 4002
     message = "Requested KFP namespace does not match for parent KFP pipeline"
 
 
-class KFPComplileSourceDSLException(CustomException):
+class KFPCompileSourceDSLException(CustomException):
     code = HTTPStatus.UNPROCESSABLE_ENTITY
     error_code = 4003
     message = "Invalid KFP Template content for compile"

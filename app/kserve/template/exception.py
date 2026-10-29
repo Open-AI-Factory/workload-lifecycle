@@ -3,7 +3,7 @@ from http import HTTPStatus
 from app.core.exception import CustomException
 
 
-class KserveTemplateValidationExcepion(CustomException):
+class KserveTemplateValidationException(CustomException):
     code = HTTPStatus.UNPROCESSABLE_ENTITY
     error_code = 9000
     message = "Invalid KFP Template content"

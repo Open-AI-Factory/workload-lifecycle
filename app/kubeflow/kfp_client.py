@@ -13,7 +13,7 @@ from kfp_server_api.exceptions import ApiException
 from app.core.config import config
 from app.kubeflow import _dex_auth
 from app.kubeflow.client_exception import KFPApiException
-from app.kubeflow.template.exception import KFPComplileSourceDSLException
+from app.kubeflow.template.exception import KFPCompileSourceDSLException
 
 
 def _wrap_kfp_error[**P, R](func: Callable[P, R]) -> Callable[P, R]:
@@ -50,14 +50,14 @@ class KFPClient:
     @staticmethod
     def compile_pipeline(code_path: str, package_path: str, pipeline_func_name: str) -> None:
         if not code_path.endswith(".py") or not package_path.endswith((".yaml", ".yml")):
-            raise KFPComplileSourceDSLException(f"path에 파일명과 확장자가 존재해야 합니다.")
+            raise KFPCompileSourceDSLException(f"path에 파일명과 확장자가 존재해야 합니다.")
 
         spec = importlib.util.spec_from_file_location("_module_spec_name", code_path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
 
         if not hasattr(module, pipeline_func_name):
-            raise KFPComplileSourceDSLException(f"파이프라인 함수({pipeline_func_name})를 찾을 수 없습니다: {code_path}")
+            raise KFPCompileSourceDSLException(f"파이프라인 함수({pipeline_func_name})를 찾을 수 없습니다: {code_path}")
 
         pipeline_func = getattr(module, pipeline_func_name)
 
@@ -66,7 +66,7 @@ class KFPClient:
             with contextlib.redirect_stdout(captured_output):
                 Compiler().compile(pipeline_func=pipeline_func, package_path=package_path)
         except Exception as e:
-            raise KFPComplileSourceDSLException(f"{e}\n{captured_output.getvalue()}") from e
+            raise KFPCompileSourceDSLException(f"{e}\n{captured_output.getvalue()}") from e
 
 
     @_wrap_kfp_error
