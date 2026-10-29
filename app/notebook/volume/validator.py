@@ -6,16 +6,18 @@
 from fastapi import HTTPException
 
 from app.core.config import config
-from app.notebook.enums import AccessMode, VolumeKind
+from app.notebook.enums import AccessMode, ResourceSource, VolumeKind
 from app.notebook.exception import NotebookOperationError
 from app.notebook.volume.pvc import NotebookPvc
 from app.notebook.volume.spec import VolumeSpec
 
 
 def validate_volume_options(volumes: list) -> None:
-    """생성 요청 볼륨의 설정값: 허용된 StorageClass만, Workspace 볼륨은 쓰기 가능해야 한다 (요청 순서대로 처음 위반에서 400)"""
+    """생성 요청 볼륨의 설정값: 허용된 StorageClass만, Workspace 볼륨은 쓰기 가능해야 한다 (요청 순서대로 처음 위반에서 400).
+    EXISTING의 storageClass는 쓰지 않고 실제 PVC 값으로 저장하므로 검사하지 않는다"""
     for volume in volumes:
-        _validate_storage_class(volume.storageClass)
+        if volume.source == ResourceSource.NEW:
+            _validate_storage_class(volume.storageClass)
         _validate_workspace_writable(volume)
 
 
@@ -36,7 +38,7 @@ def validate_requested_volume(volume: VolumeSpec, pvc: NotebookPvc | None) -> No
     if volume.is_new:
         _validate_new_volume(pvc)
         return
-    _validate_existing_volume(pvc)
+    _validate_existing_volume(volume, pvc)
 
 
 def validate_pvc_created_by(pvc: NotebookPvc, notebook_id: str) -> None:
@@ -88,14 +90,19 @@ def _validate_new_volume(pvc: NotebookPvc | None) -> None:
     raise HTTPException(409, "PVC_ALREADY_EXISTS")
 
 
-def _validate_existing_volume(pvc: NotebookPvc | None) -> None:
-    """EXISTING: WLM이 만든, 삭제 중이 아닌 PVC가 있어야 재사용할 수 있다"""
+def _validate_existing_volume(volume: VolumeSpec, pvc: NotebookPvc | None) -> None:
+    """EXISTING: WLM이 만든, 삭제 중이 아닌 PVC가 있어야 재사용할 수 있다.
+    쓰기로 마운트하려면 PVC가 쓰기 가능한 접근 모드를 지원해야 한다 (ReadOnlyMany 요청은 읽기 전용 마운트라 상관없음)"""
     if pvc is None:
         raise HTTPException(404, "PVC_NOT_FOUND")
     if pvc.is_terminating:
         raise HTTPException(409, "PVC_TERMINATING")
     if not pvc.is_created_by_wlm:
         raise HTTPException(403, "PVC_ACCESS_DENIED")
+    if volume.is_read_only:
+        return
+    if pvc.writable_access_mode is None:
+        raise HTTPException(400, "PVC_ACCESS_MODE_MISMATCH")
 
 
 def _validate_storage_class(storage_class: str | None) -> None:

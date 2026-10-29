@@ -3,10 +3,13 @@
 쿠버네티스 PVC 객체에서 소유 Notebook(라벨)·삭제 중 여부·상태·용량을 읽는 일은 이 클래스에서만 한다.
 NotebookCR(k8s/cr.py)·NotebookPods(k8s/pods.py)와 같은 방식이다.
 """
+import math
 from dataclasses import dataclass
 
 from kubernetes.client import V1PersistentVolumeClaim
+from kubernetes.utils import parse_quantity
 
+from app.notebook.enums import AccessMode
 from app.notebook.k8s.labels import NOTEBOOK_LABEL
 from app.notebook.volume.spec import VolumeSpec
 
@@ -59,12 +62,26 @@ class NotebookPvc:
         return (self.raw.spec.resources.requests or {}).get("storage")
 
     @property
+    def size_gi(self) -> int | None:
+        """실제 용량(아직 없으면 요청 용량)을 Gi 단위로 올림. 둘 다 없으면 None"""
+        quantity = self.capacity or self.requested_storage
+        if quantity is None:
+            return None
+        return math.ceil(parse_quantity(quantity) / 2 ** 30)
+
+    @property
     def storage_class(self) -> str | None:
         return self.raw.spec.storage_class_name
 
     @property
     def access_modes(self) -> list[str]:
         return self.raw.spec.access_modes or []
+
+    @property
+    def writable_access_mode(self) -> str | None:
+        """쓰기 가능한 접근 모드(ReadWriteOnce·ReadWriteMany) 중 PVC에 먼저 적힌 것. 읽기 전용만 있으면 None"""
+        writable = (AccessMode.READ_WRITE_ONCE, AccessMode.READ_WRITE_MANY)
+        return next((mode for mode in self.access_modes if mode in writable), None)
 
 
 def pvc_manifest(volume: VolumeSpec, notebook_id: str) -> dict:

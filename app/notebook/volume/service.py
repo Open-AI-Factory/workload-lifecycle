@@ -4,7 +4,7 @@ from app.core.db.session import session_factory
 from app.notebook.exception import unavailable_as_503
 from app.notebook.k8s.client import NotebookClient
 from app.notebook.volume.assignments import PvcAssignments
-from app.notebook.volume.mapper import to_volume_summary
+from app.notebook.volume.mapper import to_volume_spec, to_volume_summary
 from app.notebook.volume.pvc import NotebookPvc
 from app.notebook.volume.repository import find_assigned_pvc_names, find_pvc_assignments
 from app.notebook.volume.spec import VolumeSpec
@@ -32,12 +32,12 @@ def list_volumes(db, workspace: WorkspaceContext, client: NotebookClient | None 
     return sorted(summaries, key=lambda summary: summary["name"])
 
 
-def validate_volumes(db, namespace: str, volumes: list[VolumeSpec], client: NotebookClient | None = None) -> None:
-    """생성 요청의 볼륨 검증 (미리보기·생성 공통, 읽기만 한다).
-    다른 Notebook 할당 → 마운트 중 → 볼륨별 NEW/EXISTING 규칙 순. 클러스터 조회 실패는 503"""
+def prepare_volumes(db, namespace: str, volumes: list[VolumeSpec], client: NotebookClient | None = None) -> list[dict]:
+    """생성 요청의 볼륨을 검증하고 저장할 spec.volumes를 만든다 (미리보기·생성 공통, 클러스터는 읽기만 한다).
+    다른 Notebook 할당 → 마운트 중 → 볼륨별 NEW/EXISTING 규칙 순. EXISTING은 실제 PVC 값으로 채운다. 클러스터 조회 실패는 503"""
     names = {volume.name for volume in volumes}
     validate_not_assigned(names, find_assigned_pvc_names(db, namespace))
-    _validate_against_cluster(namespace, volumes, names, client)
+    return _prepare_against_cluster(namespace, volumes, names, client)
 
 
 @unavailable_as_503("PVC_LIST_UNAVAILABLE")
@@ -71,11 +71,16 @@ def _is_listed(pvc: NotebookPvc, assignments: PvcAssignments, is_default_workspa
 
 
 @unavailable_as_503("PVC_VALIDATION_UNAVAILABLE")
-def _validate_against_cluster(namespace: str, volumes: list[VolumeSpec], names: set[str], client: NotebookClient | None) -> None:
+def _prepare_against_cluster(namespace: str, volumes: list[VolumeSpec], names: set[str],
+                             client: NotebookClient | None) -> list[dict]:
     """클러스터의 현재 상태로 검증: 다른 Notebook CR이 참조하거나 Pod가 마운트 중인 PVC가 없고,
-    볼륨마다 같은 이름의 PVC가 규칙에 맞아야 한다"""
+    볼륨마다 같은 이름의 PVC가 규칙에 맞아야 한다. 볼륨마다 조회한 PVC로 저장할 항목을 만든다"""
     client = client or NotebookClient()
     validate_not_assigned(names, client.notebook_pvc_names(namespace))
     validate_not_mounted(names, client.mounted_pvc_names(namespace))
+    prepared = []
     for volume in volumes:
-        validate_requested_volume(volume, client.read_pvc(namespace, volume.name))
+        pvc = client.read_pvc(namespace, volume.name)
+        validate_requested_volume(volume, pvc)
+        prepared.append(to_volume_spec(volume, pvc))
+    return prepared

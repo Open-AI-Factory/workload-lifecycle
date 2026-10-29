@@ -27,11 +27,13 @@ class RequestValidatorTests(unittest.TestCase):
 
     def test_volume_options(self):
         with patch.object(config, "NOTEBOOK_STORAGE_CLASSES", ["rook-ceph-block"]):
-            validate_volume_options([S(storageClass=None, kind="WORKSPACE", accessMode="ReadWriteOnce"),
-                                     S(storageClass="rook-ceph-block", kind="DATA", accessMode="ReadOnlyMany")])
-            self.assertEqual(self.detail(lambda: validate_volume_options([S(storageClass="bad", kind="DATA", accessMode="ReadWriteOnce")])),
+            validate_volume_options([S(source="NEW", storageClass=None, kind="WORKSPACE", accessMode="ReadWriteOnce"),
+                                     S(source="NEW", storageClass="rook-ceph-block", kind="DATA", accessMode="ReadOnlyMany")])
+            self.assertEqual(self.detail(lambda: validate_volume_options([S(source="NEW", storageClass="bad", kind="DATA", accessMode="ReadWriteOnce")])),
                              (400, "STORAGE_CLASS_NOT_ALLOWED"))
-            self.assertEqual(self.detail(lambda: validate_volume_options([S(storageClass=None, kind="WORKSPACE", accessMode="ReadOnlyMany")])),
+            # EXISTING의 storageClass는 쓰지 않고 실제 PVC 값으로 저장하므로 검사하지 않는다
+            validate_volume_options([S(source="EXISTING", storageClass="bad", kind="DATA", accessMode="ReadWriteOnce")])
+            self.assertEqual(self.detail(lambda: validate_volume_options([S(source="NEW", storageClass=None, kind="WORKSPACE", accessMode="ReadOnlyMany")])),
                              (400, "WORKSPACE_MUST_BE_WRITABLE"))
 
     def test_git_image_required(self):

@@ -1,6 +1,7 @@
-"""PVC → 볼륨 목록 응답(NotebookVolumeSummary) 매핑."""
+"""볼륨 매핑: PVC → 볼륨 목록 응답(NotebookVolumeSummary), 생성 요청 볼륨 → 저장할 spec.volumes 항목."""
 from app.notebook.volume.assignments import PvcAssignments
 from app.notebook.volume.pvc import NotebookPvc
+from app.notebook.volume.spec import VolumeSpec
 
 
 def to_volume_summary(pvc: NotebookPvc, namespace: str, assignments: PvcAssignments, used_by_notebook: bool,
@@ -14,6 +15,16 @@ def to_volume_summary(pvc: NotebookPvc, namespace: str, assignments: PvcAssignme
             "storageClass": pvc.storage_class, "accessModes": pvc.access_modes, "state": pvc.state,
             "assignedNotebookIds": assignments.visible_notebook_ids(pvc.name), "inUse": in_use,
             "reusable": reason is None, "reasonCode": reason}
+
+
+def to_volume_spec(volume: VolumeSpec, pvc: NotebookPvc | None) -> dict:
+    """저장할 spec.volumes 항목. NEW는 요청 그대로 저장한다.
+    EXISTING은 PVC를 새로 만들지 않아 요청한 용량·StorageClass가 의미 없으므로 실제 PVC 값으로 바꾼다.
+    accessMode는 읽기 전용 요청(ReadOnlyMany)이면 그대로 두고, 쓰기 요청이면 PVC의 실제 쓰기 모드로 바꾼다"""
+    if volume.is_new:
+        return volume.raw
+    return {**volume.raw, "sizeGi": pvc.size_gi or volume.size_gi, "storageClass": pvc.storage_class,
+            "accessMode": volume.access_mode if volume.is_read_only else pvc.writable_access_mode}
 
 
 def _unavailable_reason(pvc: NotebookPvc, assigned: bool, in_use: bool) -> str | None:

@@ -26,7 +26,7 @@ from app.notebook.schema import Create, Preview
 from app.notebook.spec import NotebookSpec
 from app.notebook.validator import (validate_access_ready, validate_action, validate_git_image, validate_launch,
                                     validate_notebook_found, validate_resource_limits)
-from app.notebook.volume.service import validate_volumes
+from app.notebook.volume.service import prepare_volumes
 from app.notebook.volume.validator import validate_volume_options
 from app.notebook.workspace import WorkspaceContext, workspace_resolver
 
@@ -48,11 +48,10 @@ def get_notebook_detail(notebook_id: str) -> dict:
 def preview(request: Preview) -> dict:
     """미리보기 API: Git을 뺀 요청·볼륨 검증 후 만들어질 Notebook CR 본문을 돌려준다 (아무것도 저장·생성하지 않음)"""
     notebook_id, spec, workspace = prepare(request, validate_git=False)
-    notebook_spec = NotebookSpec(spec)
     with session_factory() as db:
-        validate_volumes(db, workspace.namespace, notebook_spec.volumes)
+        spec["volumes"] = prepare_volumes(db, workspace.namespace, NotebookSpec(spec).volumes)
     return {"notebookId": notebook_id, "workspaceId": workspace.workspace_id,
-            "manifest": notebook_cr_manifest(notebook_id, workspace.namespace, notebook_spec, config.NOTEBOOK_GIT_IMAGE)}
+            "manifest": notebook_cr_manifest(notebook_id, workspace.namespace, NotebookSpec(spec), config.NOTEBOOK_GIT_IMAGE)}
 
 
 def launch(notebook_id: str, ide: str) -> dict:
@@ -118,7 +117,7 @@ def create(request: Create) -> dict:
     with session_factory() as db:
         lock_namespace_volumes(db, workspace.namespace)
         reserve_project(db, notebook_spec.git.project_path, notebook_spec.git.project_id)
-        validate_volumes(db, workspace.namespace, notebook_spec.volumes)
+        spec["volumes"] = prepare_volumes(db, workspace.namespace, notebook_spec.volumes)
         row = to_notebook_model(notebook_id, workspace, spec)
         add_notebook(db, row)
         db.commit()

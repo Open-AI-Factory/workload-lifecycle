@@ -130,7 +130,7 @@ class OneNotebookPerRepositoryTests(unittest.TestCase):
             started = p.start()
             self.addCleanup(p.stop)
         started.return_value.__enter__.return_value = db
-        with patch("app.notebook.service.validate_volumes") as validate, self.assertRaises(HTTPException) as caught:
+        with patch("app.notebook.service.prepare_volumes") as validate, self.assertRaises(HTTPException) as caught:
             create(Create(**test_notebook.body({"source": "EXISTING", "projectName": "training"})))
         self.assertEqual(caught.exception.detail, "GIT_REPOSITORY_IN_USE")
         locks = [c.args[1] for c in db.execute.call_args_list]
