@@ -6,20 +6,16 @@
 import logging
 import threading
 
-from sqlalchemy import select, text
 from app.core.config import config
 from app.core.db.session import session_factory
 from app.gitlab.client import GitLabError
 from app.notebook.k8s.client import NotebookClient
-from app.notebook.enums import NotebookOperation, NotebookState
 from app.notebook.exception import NotebookOperationError
 from app.notebook.model import Notebook
 from app.notebook.reconcile.reconciler import reconcile
+from app.notebook.repository import find_reconcile_targets, try_lock_reconciler
 
 logger = logging.getLogger(__name__)
-
-# Postgres advisory lock 키. WLM Pod가 여러 개 떠 있어도 동기화는 한 곳에서만 실행되게 한다
-_RECONCILER_LOCK_KEY = 72010908
 
 
 def start_worker() -> tuple[threading.Event, threading.Thread]:
@@ -50,25 +46,11 @@ def sync_once(client: NotebookClient):
     """처리 대상 Notebook을 한 걸음씩 진행하고 결과를 한 번에 저장한다.
     다른 WLM Pod가 이미 동기화 중이면 이번 주기는 건너뛴다"""
     with session_factory() as db:
-        if not _acquire_reconciler_lock(db):
+        if not try_lock_reconciler(db):
             return
-        for row in _reconcile_targets(db):
+        for row in find_reconcile_targets(db):
             _reconcile_one(row, client)
         db.commit()
-
-
-def _acquire_reconciler_lock(db) -> bool:
-    """트랜잭션 단위 잠금을 시도한다 (기다리지 않음, 커밋하면 풀림)"""
-    return db.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": _RECONCILER_LOCK_KEY})
-
-
-def _reconcile_targets(db) -> list[Notebook]:
-    """삭제 완료·실패가 아닌 Notebook. 사용자 요청이 잠그고 있는 행은 이번 주기에 건너뛴다(skip_locked)"""
-    query = (select(Notebook)
-             .where(Notebook.state != NotebookState.DELETED,
-                    Notebook.operation.not_in([NotebookOperation.FAILED, NotebookOperation.DELETE_FAILED]))
-             .with_for_update(skip_locked=True))
-    return db.scalars(query).all()
 
 
 def _reconcile_one(row: Notebook, client: NotebookClient):

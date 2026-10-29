@@ -1,15 +1,15 @@
 from typing import Annotated
-from fastapi import APIRouter, Body, HTTPException, Query, Path
-from sqlalchemy import select
-from app.core.config import config
-from app.core.db.session import session_factory
-from app.notebook.model import Notebook
-from app.notebook.schema import Create, Preview, Delete, Launch, NotebookDetail, NotebookError, NotebookRepositorySummary, NotebookVolumeSummary
-from app.notebook.service import action, create, get_notebook, read, prepare
-from app.notebook.catalog import images
-from app.notebook.k8s.manifest import notebook_cr_manifest
-from app.notebook.workspace import workspace_resolver
-from app.notebook.enums import NotebookDesiredState, NotebookOperation, NotebookState
+
+from fastapi import APIRouter, Body, Path, Query
+
+from app.notebook.enums import NotebookDesiredState
+from app.notebook.gitlab.schema import NotebookRepositorySummary
+from app.notebook.gitlab.service import list_repositories
+from app.notebook.image.service import image_catalog
+from app.notebook.schema import Create, Delete, Launch, NotebookDetail, NotebookError, Preview
+from app.notebook.service import action, create, get_notebook_detail, launch as launch_notebook, list_notebooks, preview as preview_notebook
+from app.notebook.volume.schema import NotebookVolumeSummary
+from app.notebook.volume.service import list_workspace_volumes
 
 NotebookId = Annotated[str, Path(description="생성 응답의 notebookId. displayName이 아닙니다.", examples=["nb-855e4c84c97744718497"])]
 
@@ -22,46 +22,32 @@ notebook_router = APIRouter(prefix="/api", tags=["Notebook"], responses={
 @notebook_router.get("/notebook-images", summary="Notebook 컨테이너 이미지 목록 조회",
     description="Notebook 생성 시 선택할 수 있는 등록 이미지 목록을 반환합니다. 기본적으로 Kubeflow Jupyter Web App ConfigMap을 읽습니다. 응답의 source는 목록 출처, items의 value는 생성 요청에 넣을 이미지 주소, ide는 개발환경 종류, default는 기본 이미지 여부입니다. Notebook이나 PVC를 생성하지 않습니다.")
 def image_list():
-    return {"source": config.NOTEBOOK_IMAGE_SOURCE, "items": images()}
+    return image_catalog()
 
 
 @notebook_router.get("/notebook-volumes", response_model=list[NotebookVolumeSummary], summary="PVC 목록 및 재사용 가능 여부 조회",
     description="namespace의 WLM 관리(wlm-notebook 라벨) PVC를 조회합니다. 용량·StorageClass·AccessMode·상태·Notebook 할당·Pod 사용 여부를 반환합니다. reusable=true인 PVC는 생성 요청에서 source=EXISTING으로 선택할 수 있습니다. 삭제한 Notebook의 보존 PVC도 표시합니다. kind는 관리 이력이 없으면 null입니다. 1차년도에는 workspaceId를 생략하세요. 조회는 PVC를 예약하지 않으며 생성 시 다시 검증합니다.")
 def volume_list(workspace_id: str | None = Query(default=None, alias="workspaceId", min_length=1, max_length=128)):
-    workspace = workspace_resolver.resolve(workspace_id)
-    from app.notebook.volume.service import list_volumes
-    with session_factory() as db:
-        return list_volumes(db, workspace)
+    return list_workspace_volumes(workspace_id)
 
 
 @notebook_router.get("/notebook-repositories", response_model=list[NotebookRepositorySummary], summary="Notebook에 연결할 GitLab 저장소 목록 조회",
     description="관리 GitLab 그룹(GITLAB_NAMESPACE_PATH) 바로 아래의 보관되지 않은 저장소를 이름순으로 반환합니다(하위 그룹 제외). 저장소 1개에는 삭제되지 않은 Notebook 1개만 연결할 수 있어서, 이미 연결된 저장소는 available=false와 notebookId를 함께 반환합니다. 커밋이 없는 빈 저장소도 available=false입니다. available=true인 항목의 projectName을 생성 요청의 git(source=EXISTING)에 넣으세요. 조회는 저장소를 예약하지 않으며 생성 시 다시 검증합니다. search는 GitLab 프로젝트 이름·경로 검색어입니다.")
 def repository_list(search: str | None = Query(default=None, min_length=1, max_length=100)):
-    from app.notebook.gitlab.service import list_projects
-    with session_factory() as db:
-        return list_projects(db, search)
+    return list_repositories(search)
 
 
 @notebook_router.post("/notebooks/preview", summary="Notebook 생성 스펙 미리보기",
     description="이미지·자원·볼륨 및 PVC 충돌을 검증하고 Git 초기화를 제외한 Notebook manifest를 반환합니다. git 입력은 검증하지 않으며 manifest에도 반영하지 않습니다. Git 형식·서버 설정 검증은 실제 생성 API에서 수행합니다. 실제 리소스나 DB 레코드는 생성하지 않습니다. 반환 ID는 미리보기용입니다. 1차년도에는 workspaceId를 생략하세요.")
 def preview(body: Preview):
-    name, spec, workspace = prepare(body, validate_git=False)
-    from app.notebook.volume.service import validate_volumes
-    with session_factory() as db:
-        validate_volumes(db, workspace.namespace, spec)
-    return {"notebookId": name, "workspaceId": workspace.workspace_id,
-            "manifest": notebook_cr_manifest(name, workspace.namespace, spec, config.NOTEBOOK_GIT_IMAGE)}
+    return preview_notebook(body)
 
 
 @notebook_router.get("/notebooks", response_model=list[NotebookDetail], response_model_exclude_unset=True,
     summary="Notebook 목록 조회",
     description="삭제되지 않은 Notebook 목록을 반환합니다. 1차년도에는 workspaceId를 생략하면 됩니다. 2차년도 워크스페이스 기능 활성화 시 해당 워크스페이스의 목록을 조회합니다.")
 def listing(workspace_id: str | None = Query(default=None, alias="workspaceId", min_length=1, max_length=128)):
-    workspace_id = workspace_id or config.NOTEBOOK_DEFAULT_WORKSPACE_ID
-    workspace_resolver.authorize(workspace_id)
-    with session_factory() as db:
-        query = select(Notebook).where(Notebook.state != NotebookState.DELETED, Notebook.workspace_id == workspace_id)
-        return [read(row) for row in db.scalars(query).all()]
+    return list_notebooks(workspace_id)
 
 
 @notebook_router.post("/notebooks", status_code=201, response_model=NotebookDetail, response_model_exclude_unset=True,
@@ -75,8 +61,7 @@ def creation(body: Create):
     summary="Notebook 상세 및 처리 상태 조회",
     description="notebook_id에 생성 응답의 notebookId를 전달합니다. 자원·볼륨·Git 정보와 관찰된 state, 요청 목표 desiredState, 진행 작업 operationStatus, 실패 reasonCode를 반환합니다. 생성·시작·중지·삭제 요청 이후 이 API를 반복 조회하여 완료를 확인합니다. 삭제가 완료되면 404를 반환합니다.")
 def detail(notebook_id: NotebookId):
-    with session_factory() as db:
-        return read(get_notebook(db, notebook_id))
+    return get_notebook_detail(notebook_id)
 
 
 @notebook_router.post("/notebooks/{notebook_id}/start", status_code=202, response_model=NotebookDetail, response_model_exclude_unset=True,
@@ -110,14 +95,4 @@ def force_delete(notebook_id: NotebookId):
 @notebook_router.post("/notebooks/{notebook_id}/launch", summary="실행 중인 Notebook IDE 접속 URL 조회",
     description='본문의 ide에 해당 Notebook의 개발환경 종류(jupyter/vscode/rstudio)를 전달합니다. RUNNING 상태이고 진행 중인 작업이 없는 경우 서버가 구성한 HTTP/HTTPS 직접 URL과 로그인 후 이동할 loginUrl을 반환합니다. jupyter는 git clone 디렉터리(Workspace의 project)를 파일 탐색기 시작 위치로 엽니다. 화면의 연결 버튼은 loginUrl을 사용하세요. Notebook을 시작하는 API가 아닙니다. 준비되지 않았으면 409, ide가 다르면 400, Gateway 설정이 없으면 503입니다. 실제 URL 접근 인증은 Gateway에서 적용되어야 합니다.')
 def launch(notebook_id: NotebookId, body: Launch):
-    with session_factory() as db:
-        row = get_notebook(db, notebook_id)
-        if row.state != NotebookState.RUNNING or row.operation != NotebookOperation.NONE:
-            raise HTTPException(409, "NOTEBOOK_NOT_READY")
-        if body.ide != row.spec["ide"]:
-            raise HTTPException(400, "IDE_MISMATCH")
-        from app.notebook.access import access_info
-        access = access_info(row)
-        if not access["ready"]:
-            raise HTTPException(503 if access["reasonCode"] == "NOTEBOOK_GATEWAY_NOT_CONFIGURED" else 409, access["reasonCode"])
-        return {"ide": body.ide, **access}
+    return launch_notebook(notebook_id, body.ide)

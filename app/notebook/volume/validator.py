@@ -5,9 +5,17 @@
 """
 from fastapi import HTTPException
 
-from app.notebook.enums import ResourceSource
+from app.core.config import config
+from app.notebook.enums import AccessMode, ResourceSource, VolumeKind
 from app.notebook.exception import NotebookOperationError
 from app.notebook.volume.pvc import NotebookPvc
+
+
+def validate_volume_options(volumes: list) -> None:
+    """생성 요청 볼륨의 설정값: 허용된 StorageClass만, Workspace 볼륨은 쓰기 가능해야 한다 (요청 순서대로 처음 위반에서 400)"""
+    for volume in volumes:
+        _validate_storage_class(volume.storageClass)
+        _validate_workspace_writable(volume)
 
 
 def validate_not_assigned(names: set[str], assigned: set[str]) -> None:
@@ -87,3 +95,19 @@ def _validate_existing_volume(pvc: NotebookPvc | None) -> None:
         raise HTTPException(409, "PVC_TERMINATING")
     if not pvc.is_created_by_wlm:
         raise HTTPException(403, "PVC_ACCESS_DENIED")
+
+
+def _validate_storage_class(storage_class: str | None) -> None:
+    """생략하면 클러스터 기본값. 지정하면 NOTEBOOK_STORAGE_CLASSES에 있어야 한다"""
+    if not storage_class:
+        return
+    if storage_class not in config.NOTEBOOK_STORAGE_CLASSES:
+        raise HTTPException(400, "STORAGE_CLASS_NOT_ALLOWED")
+
+
+def _validate_workspace_writable(volume) -> None:
+    """코드 작업공간(WORKSPACE)은 읽기 전용으로 마운트할 수 없다"""
+    if volume.kind != VolumeKind.WORKSPACE:
+        return
+    if volume.accessMode == AccessMode.READ_ONLY_MANY:
+        raise HTTPException(400, "WORKSPACE_MUST_BE_WRITABLE")

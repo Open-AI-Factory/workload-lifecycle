@@ -42,7 +42,7 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_year_one_images_without_namespace(self):
         from app.endpoint.notebook import image_list
-        with patch.object(config, "NOTEBOOK_WORKSPACE_ENABLED", False), patch.object(config, "NOTEBOOK_NAMESPACE", ""), patch("app.endpoint.notebook.images", return_value=[]):
+        with patch.object(config, "NOTEBOOK_WORKSPACE_ENABLED", False), patch.object(config, "NOTEBOOK_NAMESPACE", ""), patch("app.notebook.image.service.images", return_value=[]):
             result = image_list()
             self.assertIn("items", result)
             self.assertNotIn("workspaceId", result)
@@ -93,7 +93,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(get_notebook(db, "nb").namespace, "old-ns")
 
     def test_listing_filters_workspace(self):
-        with patch("app.endpoint.notebook.session_factory") as factory:
+        with patch("app.notebook.service.session_factory") as factory:
             db = factory.return_value.__enter__.return_value
             db.scalars.return_value.all.return_value = []
             self.assertEqual(listing("research"), [])

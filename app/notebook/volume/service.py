@@ -1,5 +1,6 @@
 """볼륨(PVC) API 처리: 재사용할 PVC 목록, 생성 요청의 볼륨 검증 (HTTP 요청 스레드)."""
 from app.core.config import config
+from app.core.db.session import session_factory
 from app.notebook.exception import unavailable_as_503
 from app.notebook.k8s.client import NotebookClient
 from app.notebook.volume.assignments import PvcAssignments
@@ -7,7 +8,14 @@ from app.notebook.volume.mapper import to_volume_summary
 from app.notebook.volume.pvc import NotebookPvc
 from app.notebook.volume.repository import find_assigned_pvc_names, find_pvc_assignments
 from app.notebook.volume.validator import validate_not_assigned, validate_not_mounted, validate_requested_volume
-from app.notebook.workspace import WorkspaceContext
+from app.notebook.workspace import WorkspaceContext, workspace_resolver
+
+
+def list_workspace_volumes(workspace_id: str | None) -> list[dict]:
+    """볼륨 목록 API: 워크스페이스(생략하면 기본)의 PVC 목록"""
+    workspace = workspace_resolver.resolve(workspace_id)
+    with session_factory() as db:
+        return list_volumes(db, workspace)
 
 
 def list_volumes(db, workspace: WorkspaceContext, client: NotebookClient | None = None) -> list[dict]:

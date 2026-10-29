@@ -11,7 +11,8 @@ os.environ.update(ENV="prod", DB_HOST="localhost", DB_USER_NAME="test", DB_PASSW
                   JWT_SECRET_KEY="test-key-only", JWT_ALGORITHM="HS256")
 
 from pydantic import ValidationError
-from app.notebook.schema import Create, Resources, Git
+from app.notebook.gitlab.schema import Git
+from app.notebook.schema import Create, Resources
 from app.notebook.k8s.manifest import notebook_cr_manifest
 from app.notebook.reconcile.reconciler import reconcile
 from app.notebook.k8s.cr import NotebookCR

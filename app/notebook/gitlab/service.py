@@ -4,6 +4,7 @@ import re
 from fastapi import HTTPException
 
 from app.core.config import config
+from app.core.db.session import session_factory
 from app.gitlab.client import GitLabClient, GitLabError
 from app.notebook.exception import unavailable_as_503
 from app.notebook.gitlab.mapper import to_repository_summary
@@ -32,6 +33,12 @@ def reserve_project(db, project_path: str, project_id: int | None = None) -> Non
     잠금이 먼저여야 같은 저장소로 동시에 들어온 요청이 둘 다 통과하지 않는다"""
     lock_project(db, project_path)
     validate_project_free(find_project_links(db), project_path, project_id)
+
+
+def list_repositories(search: str | None = None) -> list[dict]:
+    """저장소 목록 API"""
+    with session_factory() as db:
+        return list_projects(db, search)
 
 
 def list_projects(db, search: str | None = None, gitlab: GitLabClient | None = None) -> list[dict]:

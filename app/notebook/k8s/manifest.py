@@ -5,7 +5,7 @@ Notebook CR을 받은 notebook-controller가 StatefulSet·Service·VirtualServic
 """
 import json
 
-from app.notebook.enums import Ide, VolumeKind
+from app.notebook.enums import AccessMode, Ide, VolumeKind
 from app.notebook.gitlab.secret import ASKPASS_KEY, GIT_AUTH_DIR
 from app.notebook.k8s.labels import NOTEBOOK_LABEL
 
@@ -15,14 +15,22 @@ NOTEBOOK_PORT = 8888
 _JOVYAN_USER_ID = 1000
 _JOVYAN_GROUP_ID = 100
 _GPU_RESOURCE = "nvidia.com/gpu"
-_READ_ONLY_ACCESS_MODE = "ReadOnlyMany"
+# 공유 메모리(/dev/shm) 볼륨
+SHARED_MEMORY_VOLUME = "shm"
+SHARED_MEMORY_DIR = "/dev/shm"
 
 # Git 인증 Secret(GitCredentialSecret)을 마운트하는 볼륨·경로. askpass 스크립트가 같은 디렉터리의 token 파일을 읽는다
-_GIT_AUTH_VOLUME = "git-auth"
+GIT_AUTH_VOLUME = "git-auth"
 _GIT_ASKPASS_PATH = f"{GIT_AUTH_DIR}/{ASKPASS_KEY}"
 _GIT_AUTH_FILE_MODE = 0o550   # 소유자·그룹 읽기·실행 (askpass 스크립트 실행)
 # clone init container에서 Workspace 볼륨을 마운트하는 경로 (_CLONE_SCRIPT 안의 /workspace와 같아야 함)
 _CLONE_WORKSPACE_DIR = "/workspace"
+# GitLab CA 인증서를 마운트할 때 쓰도록 예약해 둔 볼륨·경로 (지금은 붙이지 않음)
+_GIT_CA_VOLUME = "git-ca"
+_GIT_CA_DIR = "/git-ca"
+# 사용자 볼륨이 쓰면 안 되는 이름과 경로(그 아래 포함). WLM이 Pod에 직접 붙이는 볼륨과 겹치지 않게 한다
+RESERVED_VOLUME_NAMES = frozenset({SHARED_MEMORY_VOLUME, GIT_AUTH_VOLUME, _GIT_CA_VOLUME})
+RESERVED_MOUNT_DIRS = frozenset({GIT_AUTH_DIR, _GIT_CA_DIR})
 # 환경과 관계없이 Git HTTPS 인증서 검증을 끈다 (clone init container·Notebook 컨테이너 공통)
 _GIT_SSL_VERIFY_OFF = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.sslVerify", "GIT_CONFIG_VALUE_0": "false"}
 # 임시 디렉터리에 clone한 뒤 이름을 바꾼다. 재시작 때 이미 clone된 저장소(작업 내용)는 그대로 두고 작성자 설정만 다시 한다
@@ -94,13 +102,13 @@ def _pvc_volume(volume: dict) -> dict:
 
 def _pvc_mount(volume: dict) -> dict:
     return {"name": volume["name"], "mountPath": volume["mountPath"],
-            "readOnly": volume["accessMode"] == _READ_ONLY_ACCESS_MODE}
+            "readOnly": volume["accessMode"] == AccessMode.READ_ONLY_MANY}
 
 
 def _add_shared_memory(pod: dict, resources: dict) -> None:
     """/dev/shm을 메모리 기반 볼륨으로 마운트한다 (PyTorch DataLoader 등). 크기는 요청 메모리만큼"""
-    pod["volumes"].append({"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": f'{resources["memoryGi"]}Gi'}})
-    pod["containers"][0]["volumeMounts"].append({"name": "shm", "mountPath": "/dev/shm"})
+    pod["volumes"].append({"name": SHARED_MEMORY_VOLUME, "emptyDir": {"medium": "Memory", "sizeLimit": f'{resources["memoryGi"]}Gi'}})
+    pod["containers"][0]["volumeMounts"].append({"name": SHARED_MEMORY_VOLUME, "mountPath": SHARED_MEMORY_DIR})
 
 
 def _ide_annotations(ide: str, namespace: str, name: str) -> dict:
@@ -164,11 +172,11 @@ def _workspace_volume_name(spec: dict) -> str:
 
 
 def _git_auth_volume(secret_name: str) -> dict:
-    return {"name": _GIT_AUTH_VOLUME, "secret": {"secretName": secret_name, "defaultMode": _GIT_AUTH_FILE_MODE}}
+    return {"name": GIT_AUTH_VOLUME, "secret": {"secretName": secret_name, "defaultMode": _GIT_AUTH_FILE_MODE}}
 
 
 def _git_auth_mount() -> dict:
-    return {"name": _GIT_AUTH_VOLUME, "mountPath": GIT_AUTH_DIR, "readOnly": True}
+    return {"name": GIT_AUTH_VOLUME, "mountPath": GIT_AUTH_DIR, "readOnly": True}
 
 
 def _has_git_secret(git: dict) -> bool:

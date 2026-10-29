@@ -3,10 +3,11 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from fastapi import HTTPException
-from app.notebook.catalog import images, parse_images
+from app.notebook.image.mapper import to_image_options
+from app.notebook.image.service import images
 from app.notebook.k8s.manifest import notebook_cr_manifest
 from app.notebook.k8s.exception import NotebookApiException
-from app.notebook.schema import Git
+from app.notebook.gitlab.schema import Git
 from app.notebook.gitlab.secret import GitCredentialSecret
 from app.notebook.gitlab.provisioner import provision, cleanup
 from app.gitlab.client import GitLabClient, GitLabError
@@ -24,14 +25,14 @@ CONFIG = '''spawnerFormDefaults:
 
 class IntegrationTests(unittest.TestCase):
     def test_catalog_groups_and_duplicates(self):
-        result = parse_images(CONFIG)
+        result = to_image_options(CONFIG)
         self.assertEqual(len(result), 2)
         self.assertTrue(result[0]["default"])
         self.assertEqual(result[1]["ide"], "vscode")
 
     def test_invalid_catalog_is_not_allowed(self):
         with self.assertRaises(HTTPException):
-            parse_images("spawnerFormDefaults: {image: {options: bad}}")
+            to_image_options("spawnerFormDefaults: {image: {options: bad}}")
 
     def test_configmap_ambiguity(self):
         client = Mock()

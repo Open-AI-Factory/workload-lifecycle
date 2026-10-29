@@ -1,15 +1,14 @@
-import re
+"""Notebook 요청·응답 스키마 (볼륨은 volume/schema, Git은 gitlab/schema)."""
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.notebook.enums import Ide, NotebookDesiredState, NotebookOperation, NotebookState, ResourceSource, VolumeKind, VolumePolicy
-
-
-class Input(BaseModel):
-    # use_enum_values: 검증 후 Enum 대신 문자열 값으로 보관 → spec JSON에 지금과 같은 문자열로 저장
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, use_enum_values=True)
+from app.notebook.base_schema import Input
+from app.notebook.enums import Ide, NotebookDesiredState, NotebookOperation, NotebookState, VolumeKind, VolumePolicy
+from app.notebook.gitlab.schema import Git, GitDetail
+from app.notebook.k8s.manifest import RESERVED_MOUNT_DIRS, RESERVED_VOLUME_NAMES, SHARED_MEMORY_DIR
+from app.notebook.volume.schema import Volume
 
 
 class Resources(Input):
@@ -26,41 +25,6 @@ class Resources(Input):
             raise ValueError("CPU limit must be >= request")
         if self.memoryLimitGi is not None and self.memoryLimitGi < self.memoryGi:
             raise ValueError("Memory limit must be >= request")
-        return self
-
-
-class Volume(Input):
-    kind: VolumeKind = Field(description="WORKSPACE는 코드 작업공간, DATA는 데이터 볼륨입니다. 생성 시 WORKSPACE는 정확히 1개 필요합니다.")
-    source: ResourceSource = Field(default=ResourceSource.NEW, validate_default=True, description="NEW는 새 PVC 생성, EXISTING은 GET /api/notebook-volumes에서 reusable=true인 기존 PVC 재사용입니다.")
-    name: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", description="PVC 이름. namespace 안에서 식별되며 EXISTING은 조회 결과의 이름을 사용합니다.", examples=["notebook-test-code"])
-    sizeGi: int = Field(default=10, gt=0, description="새 PVC의 요청 용량(Gi). EXISTING의 용량을 변경하지 않습니다.")
-    storageClass: str | None = Field(default=None, description="허용된 StorageClass 이름. 생략하면 클러스터 기본값을 사용합니다.", examples=["rook-ceph-block"])
-    accessMode: Literal["ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany"] = Field(default="ReadWriteOnce", description="PVC 접근 모드. Workspace에는 ReadOnlyMany를 사용할 수 없습니다.")
-    mountPath: str = Field(description="컨테이너 내부 절대 마운트 경로. 다른 볼륨 경로와 겹치면 안 됩니다.", examples=["/home/jovyan"])
-
-    @model_validator(mode="after")
-    def path(self):
-        if not re.fullmatch(r"/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+", self.mountPath):
-            raise ValueError("Use an absolute mount path")
-        if ".." in self.mountPath.split("/"):
-            raise ValueError("Parent traversal is forbidden")
-        return self
-
-
-class Git(Input):
-    """저장소 기본 브랜치를 Workspace 볼륨의 project 디렉터리(/home/jovyan/project 등)에 clone합니다."""
-    source: ResourceSource = Field(description="NEW는 새 GitLab 저장소 생성, EXISTING은 GET /api/notebook-repositories에서 available=true인 기존 저장소 사용입니다. volumes[].source와 같은 방식입니다.")
-    projectName: str = Field(min_length=1, max_length=255, description="관리 그룹({GITLAB_NAMESPACE_PATH}) 바로 아래 저장소 이름(경로). NEW는 소문자·숫자·하이픈 41자 이내이며 이미 있으면 409, EXISTING은 목록의 projectName을 그대로 사용합니다.", examples=["notebook-test"])
-
-    @model_validator(mode="after")
-    def name(self):
-        if self.source == ResourceSource.NEW:
-            if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", self.projectName):
-                raise ValueError("New projectName must be 1-41 lowercase letters, digits or hyphens")
-        # GitLab 프로젝트 경로 규칙 (슬래시 불가: 관리 그룹 바로 아래만 사용)
-        elif (not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", self.projectName)
-              or self.projectName.endswith((".git", ".atom")) or ".." in self.projectName):
-            raise ValueError("Invalid existing projectName")
         return self
 
 
@@ -85,17 +49,10 @@ class Create(Input):
 
     @model_validator(mode="after")
     def mounts(self):
-        if sum(v.kind == VolumeKind.WORKSPACE for v in self.volumes) != 1:
-            raise ValueError("Exactly one WORKSPACE volume is required")
-        if len({v.name for v in self.volumes}) != len(self.volumes):
-            raise ValueError("Duplicate PVC names")
-        if any(v.name in {"shm", "git-auth", "git-ca"} for v in self.volumes):
-            raise ValueError("Reserved volume name")
-        paths = [v.mountPath for v in self.volumes]
-        if any(p in {"/git-auth", "/git-ca", "/dev/shm"} or p.startswith("/git-auth/") or p.startswith("/git-ca/") for p in paths):
-            raise ValueError("Reserved mount path")
-        if any(a == b or a.startswith(b + "/") or b.startswith(a + "/") for i, a in enumerate(paths) for b in paths[i + 1:]):
-            raise ValueError("Volume mounts must not overlap")
+        _validate_single_workspace(self.volumes)
+        _validate_unique_names(self.volumes)
+        _validate_not_reserved(self.volumes)
+        _validate_mounts_not_overlap([volume.mountPath for volume in self.volumes])
         return self
 
 
@@ -109,17 +66,6 @@ class Delete(Input):
 
 class Launch(Input):
     ide: Ide = Field(description="개발환경 종류: jupyter, vscode, rstudio.")
-
-
-class GitDetail(BaseModel):
-    source: ResourceSource | None = Field(default=None, description="생성 요청 시 저장소 선택 방식.")
-    projectName: str | None = Field(default=None, description="관리 그룹 아래 저장소 이름(경로).")
-    repositoryUrl: str | None = Field(default=None, description="clone에 사용하는 GitLab HTTPS 주소.")
-    ref: str | None = Field(default=None, description="checkout한 브랜치(저장소 기본 브랜치).")
-    directory: str | None = Field(default=None, description="Workspace 볼륨 안의 clone 디렉터리 이름(project 고정).")
-    projectId: int | None = Field(default=None, description="GitLab 프로젝트 ID.")
-    projectPath: str | None = Field(default=None, description="그룹을 포함한 GitLab 프로젝트 경로.")
-    pushEnabled: bool | None = Field(default=None, description="Notebook에 프로젝트 clone/push 인증을 연결했는지 여부. 보호 브랜치 정책은 별도로 적용됩니다.")
 
 
 class NotebookAccess(BaseModel):
@@ -154,34 +100,38 @@ class NotebookDetail(BaseModel):
     gitAuthor: dict[str, str] | None = Field(default=None, description="Git 커밋 작성자 name/email/source. 1차년도에는 서버 설정값(source=CONFIG)을 사용합니다.")
 
 
-class NotebookVolumeSummary(BaseModel):
-    name: str = Field(description="PVC 이름. namespace 안에서 식별되며 EXISTING은 조회 결과의 이름을 사용합니다.", examples=["notebook-test-code"])
-    namespace: str = Field(description="PVC가 속한 namespace. 다른 namespace의 동명 PVC와 별개입니다.")
-    kind: VolumeKind | None = Field(default=None, description="볼륨 종류. 관리 이력이 없는 PVC는 null입니다.")
-    capacity: str | None = Field(default=None, description="실제 할당 용량. Kubernetes 수량 문자열(예: 10Gi).")
-    requestedStorage: str | None = Field(default=None, description="PVC가 요청한 용량 문자열.")
-    storageClass: str | None = Field(default=None, description="허용된 StorageClass 이름. 생략하면 클러스터 기본값을 사용합니다.", examples=["rook-ceph-block"])
-    accessModes: list[str] = Field(description="PVC의 실제 접근 모드 목록.")
-    state: str = Field(description="실제 PVC 상태: Pending/Bound/Lost/Terminating/Unknown.")
-    assignedNotebookIds: list[str] = Field(description="조회한 워크스페이스에서 이 PVC를 할당한 Notebook ID 목록.")
-    inUse: bool = Field(description="namespace의 Pod가 해당 PVC를 사용 중인지 여부.")
-    reusable: bool = Field(description="기존 PVC 선택 가능 여부. 조회는 예약이 아니며 생성 시 다시 검증합니다.")
-    reasonCode: str | None = Field(default=None, description="오류·불가 사유 코드. 정상 상태에서는 null.")
-
-
-class NotebookRepositorySummary(BaseModel):
-    projectName: str = Field(description="저장소 이름(경로). 생성 요청에 git.source=EXISTING, git.projectName으로 그대로 넣습니다.", examples=["notebook-test"])
-    projectId: int = Field(description="GitLab 프로젝트 ID (참고용).", examples=[42])
-    name: str = Field(description="GitLab 프로젝트 표시 이름.")
-    projectPath: str = Field(description="그룹을 포함한 GitLab 프로젝트 경로.", examples=["default/notebook-test"])
-    description: str | None = Field(default=None, description="GitLab 프로젝트 설명.")
-    defaultBranch: str | None = Field(default=None, description="기본 브랜치. Notebook에는 이 브랜치가 clone됩니다. 빈 저장소는 null입니다.")
-    webUrl: str | None = Field(default=None, description="GitLab 웹 주소.")
-    lastActivityAt: datetime | None = Field(default=None, description="마지막 활동 시각.")
-    available: bool = Field(description="새 Notebook을 연결할 수 있는지 여부. 삭제되지 않은 Notebook이 이미 연결돼 있으면 false입니다.")
-    notebookId: str | None = Field(default=None, description="이미 연결된 Notebook ID. available=true면 null입니다.")
-    reasonCode: str | None = Field(default=None, description="선택 불가 사유 코드(GIT_REPOSITORY_IN_USE, GIT_REPOSITORY_EMPTY). 선택 가능하면 null입니다.")
-
-
 class NotebookError(BaseModel):
     detail: str = Field(description="오류 사유 코드.")
+
+
+def _validate_single_workspace(volumes: list[Volume]) -> None:
+    if sum(volume.kind == VolumeKind.WORKSPACE for volume in volumes) != 1:
+        raise ValueError("Exactly one WORKSPACE volume is required")
+
+
+def _validate_unique_names(volumes: list[Volume]) -> None:
+    if len({volume.name for volume in volumes}) != len(volumes):
+        raise ValueError("Duplicate PVC names")
+
+
+def _validate_not_reserved(volumes: list[Volume]) -> None:
+    """WLM이 Pod에 직접 붙이는 볼륨(공유 메모리·Git 인증 등)의 이름·경로는 쓸 수 없다"""
+    if any(volume.name in RESERVED_VOLUME_NAMES for volume in volumes):
+        raise ValueError("Reserved volume name")
+    if any(_is_reserved_mount_path(volume.mountPath) for volume in volumes):
+        raise ValueError("Reserved mount path")
+
+
+def _is_reserved_mount_path(path: str) -> bool:
+    """/dev/shm 자체, Git 인증·CA 디렉터리와 그 아래"""
+    if path == SHARED_MEMORY_DIR:
+        return True
+    return any(path == directory or path.startswith(directory + "/") for directory in RESERVED_MOUNT_DIRS)
+
+
+def _validate_mounts_not_overlap(paths: list[str]) -> None:
+    """같은 경로이거나 한 경로가 다른 경로 아래에 있으면 안 된다"""
+    for index, path in enumerate(paths):
+        for other in paths[index + 1:]:
+            if path == other or path.startswith(other + "/") or other.startswith(path + "/"):
+                raise ValueError("Volume mounts must not overlap")

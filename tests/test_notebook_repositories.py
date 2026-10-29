@@ -122,14 +122,14 @@ class OneNotebookPerRepositoryTests(unittest.TestCase):
         patches = [patch.object(config, k, v) for k, v in settings.items()]
         gl = Mock()
         gl.find_project.return_value = {"id": 7, "path_with_namespace": "default/training", "default_branch": "main"}
-        patches += [patch("app.notebook.catalog.images", return_value=[{"value": "allowed-image", "ide": "jupyter"}]),
+        patches += [patch("app.notebook.service.images", return_value=[{"value": "allowed-image", "ide": "jupyter"}]),
                     patch("app.notebook.gitlab.service.GitLabClient", return_value=gl),
                     patch("app.notebook.service.session_factory")]
         for p in patches:
             started = p.start()
             self.addCleanup(p.stop)
         started.return_value.__enter__.return_value = db
-        with patch("app.notebook.volume.service.validate_volumes") as validate, self.assertRaises(HTTPException) as caught:
+        with patch("app.notebook.service.validate_volumes") as validate, self.assertRaises(HTTPException) as caught:
             create(Create(**test_notebook.body({"source": "EXISTING", "projectName": "training"})))
         self.assertEqual(caught.exception.detail, "GIT_REPOSITORY_IN_USE")
         locks = [c.args[1] for c in db.execute.call_args_list]
@@ -264,7 +264,7 @@ class RepositoryEndpointTests(unittest.TestCase):
         app = FastAPI()
         app.include_router(notebook_router)
         item = {"projectName": "free", "projectId": 1, "name": "free", "projectPath": "default/free", "available": True}
-        with patch("app.endpoint.notebook.session_factory"), \
+        with patch("app.notebook.gitlab.service.session_factory"), \
                 patch("app.notebook.gitlab.service.list_projects", return_value=[item]) as listing:
             response = TestClient(app).get("/api/notebook-repositories?search=fr")
         self.assertEqual(response.status_code, 200)

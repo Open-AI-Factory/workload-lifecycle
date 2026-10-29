@@ -2,7 +2,7 @@ import test_notebook
 import unittest
 from unittest.mock import patch
 from app.core.config import config
-from app.notebook.identity import git_author
+from app.notebook.gitlab.author import git_author
 from app.notebook.k8s.manifest import notebook_cr_manifest
 
 

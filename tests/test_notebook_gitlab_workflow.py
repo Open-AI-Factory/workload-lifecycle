@@ -15,7 +15,7 @@ from app.notebook.gitlab.secret import GitCredentialSecret
 from app.notebook.gitlab.provisioner import provision, cleanup
 from app.notebook.schema import Create
 from app.notebook.service import prepare
-from app.notebook.service import read
+from app.notebook.mapper import to_notebook_detail
 from app.notebook.reconcile.reconciler import reconcile
 from app.notebook.exception import NotebookOperationError
 from app.notebook.reconcile.worker import sync_once
@@ -474,10 +474,10 @@ class GitLabWorkflowTests(unittest.TestCase):
     def test_bodyless_delete_keeps_volumes_via_existing_action(self):
         app = FastAPI()
         app.include_router(notebook_router)
-        row = self.row()
+        row = Notebook(**vars(self.row()))
         row.workspace_id, row.created_at = "default", datetime.now(timezone.utc)
         row.conditions, row.error = [], None
-        with patch("app.endpoint.notebook.action", return_value=read(row)) as action:
+        with patch("app.endpoint.notebook.action", return_value=to_notebook_detail(row)) as action:
             response = TestClient(app).delete("/api/notebooks/nb-test")
         self.assertEqual(response.status_code, 202)
         action.assert_called_once_with("nb-test", "DELETED", {})
@@ -485,7 +485,7 @@ class GitLabWorkflowTests(unittest.TestCase):
     def test_endpoints_do_not_require_authorization_header(self):
         app = FastAPI()
         app.include_router(notebook_router)
-        with patch("app.endpoint.notebook.images", return_value=[]):
+        with patch("app.notebook.image.service.images", return_value=[]):
             response = TestClient(app).get("/api/notebook-images")
         self.assertEqual(response.status_code, 200)
 
