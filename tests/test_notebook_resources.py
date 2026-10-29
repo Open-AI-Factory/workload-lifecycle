@@ -3,10 +3,12 @@ import unittest
 from types import SimpleNamespace as S
 from unittest.mock import Mock
 
-from app.notebook.errors import NotebookOperationError
-from app.notebook.git_secret import GitCredentialSecret
-from app.notebook.pvc import NotebookPvc
-from app.notebook.resources import check_git_secret, delete_volumes, ensure_volumes
+from app.notebook.exception import NotebookOperationError
+from app.notebook.gitlab.secret import GitCredentialSecret
+from app.notebook.notebook.model import Notebook
+from app.notebook.volume.pvc import NotebookPvc
+from app.notebook.gitlab.provisioner import validate_git_secret
+from app.notebook.volume.provisioner import delete_volumes, ensure_volumes
 
 
 def pvc(owner=None, deleting=None, name="data"):
@@ -18,8 +20,8 @@ def secret(owner, data):
 
 
 def row(volumes, policies=None, git=None):
-    return S(id="nb", namespace="ns", policies=policies or {},
-             spec={"volumes": volumes, **({"git": git} if git else {})})
+    return Notebook(id="nb", namespace="ns", policies=policies or {},
+                    spec={"volumes": volumes, **({"git": git} if git else {})})
 
 
 def volume(name, source="NEW"):
@@ -29,7 +31,8 @@ def volume(name, source="NEW"):
 class EnsureVolumesTests(unittest.TestCase):
     def setUp(self):
         self.client = Mock()
-
+        self.client.mounted_pvc_names.return_value = set()
+        self.client.notebook_pvc_names.return_value = set()
     def code(self, r):
         with self.assertRaises(NotebookOperationError) as caught:
             ensure_volumes(r, self.client)
@@ -67,6 +70,29 @@ class EnsureVolumesTests(unittest.TestCase):
         ensure_volumes(row([volume("code", "EXISTING")]), self.client)
         self.client.create_pvc.assert_not_called()
 
+    def test_pvc_mounted_by_other_pod_after_request_is_in_use(self):
+        # 요청 검증 이후 WLM 밖 Pod가 같은 PVC를 마운트한 경우 (EXISTING, 이전 주기에 만든 NEW 모두)
+        self.client.mounted_pvc_names.return_value = {"code"}
+        for v, existing in [(volume("code", "EXISTING"), pvc(owner="old", name="code")), (volume("code"), pvc(owner="nb", name="code"))]:
+            self.client.read_pvc.return_value = existing
+            self.assertEqual(self.code(row([v])), "PVC_IN_USE")
+        self.client.mounted_pvc_names.assert_called_with("ns")
+
+    def test_pvc_referenced_by_other_notebook_cr_after_request(self):
+        self.client.notebook_pvc_names.return_value = {"code"}
+        self.client.read_pvc.return_value = pvc(owner="old", name="code")
+        self.assertEqual(self.code(row([volume("code", "EXISTING")])), "PVC_ALREADY_ASSIGNED")
+
+    def test_rule_errors_reported_before_in_use(self):
+        self.client.mounted_pvc_names.return_value = {"code"}
+        self.client.read_pvc.return_value = pvc(name="code")          # WLM이 만들지 않은 PVC
+        self.assertEqual(self.code(row([volume("code", "EXISTING")])), "PVC_ACCESS_DENIED")
+
+    def test_mounted_pods_listed_once_per_call(self):
+        self.client.read_pvc.return_value = None
+        ensure_volumes(row([volume("code"), volume("data")]), self.client)
+        self.client.mounted_pvc_names.assert_called_once_with("ns")
+
 
 class GitSecretTests(unittest.TestCase):
     def test_rules(self):
@@ -77,14 +103,14 @@ class GitSecretTests(unittest.TestCase):
                                  (secret("nb", {}), "GIT_CREDENTIAL_INVALID")]:
             client.read_secret.return_value = found
             with self.assertRaises(NotebookOperationError) as caught:
-                check_git_secret(r, client)
+                validate_git_secret(r, client)
             self.assertEqual(caught.exception.code, expected)
         client.read_secret.return_value = secret("nb", {"askpass": "x"})
-        check_git_secret(r, client)
+        validate_git_secret(r, client)
 
     def test_no_git_is_noop(self):
         client = Mock()
-        check_git_secret(row([]), client)
+        validate_git_secret(row([]), client)
         client.read_secret.assert_not_called()
 
 

@@ -1,29 +1,14 @@
+"""GitLab REST API(v4) 호출.
+
+GitLab API를 부르고 결과를 확인하는 일만 한다. 어떤 그룹을 만들어도 되는지, 토큰 권한·유효기간을 얼마로 할지 같은
+업무 정책은 호출하는 도메인(예: notebook/gitlab)이 정해서 인자로 넘긴다.
+"""
 from datetime import datetime, timezone, timedelta
 from urllib.parse import quote, urlsplit
 import requests
+
 from app.core.config import config
-
-
-class GitLabError(Exception):
-    CODES = {"GITLAB_NOT_CONFIGURED", "GITLAB_REQUEST_FAILED", "GITLAB_CONNECTION_FAILED",
-             "GITLAB_GROUP_NOT_FOUND", "GITLAB_GROUP_CREATE_FAILED", "GITLAB_GROUP_PATH_MISMATCH",
-             "GITLAB_NAMESPACE_NOT_CONFIGURED", "GITLAB_NAMESPACE_MISMATCH", "GITLAB_PROJECT_NOT_FOUND",
-             "GITLAB_PROJECT_CREATE_FAILED", "GITLAB_PROJECT_PATH_MISMATCH", "GITLAB_CLONE_URL_MISMATCH",
-             "GITLAB_TOKEN_POLICY_NOT_CONFIGURED", "GITLAB_TOKEN_LIST_INVALID",
-             "GITLAB_TOKEN_CREATE_FAILED", "GITLAB_TOKEN_REVOKE_FAILED", "GITLAB_PROJECT_LIST_INVALID",
-             "GITLAB_BRANCH_PROTECT_FAILED"}
-
-    def __init__(self, code):
-        self.code = code if code in self.CODES else "GITLAB_REQUEST_FAILED"
-        super().__init__(self.code)
-
-
-def token_policy(access_level=None, ttl_days=None):
-    level = config.GITLAB_NOTEBOOK_TOKEN_ACCESS_LEVEL if access_level is None else access_level
-    days = config.GITLAB_NOTEBOOK_TOKEN_TTL_DAYS if ttl_days is None else ttl_days
-    if level not in {30, 40} or not isinstance(days, int) or not 1 <= days <= 365:
-        raise GitLabError("GITLAB_TOKEN_POLICY_NOT_CONFIGURED")
-    return level, days
+from app.gitlab.client_exception import GitLabError
 
 
 class GitLabClient:
@@ -48,16 +33,17 @@ class GitLabClient:
             raise GitLabError("GITLAB_CONNECTION_FAILED") from None
 
     def ensure_group(self, path, create_if_missing=False):
-        # Only the explicitly approved top-level default Group may be created.
+        """그룹 조회. 없고 create_if_missing이면 private 최상위 그룹으로 만든다 (하위 그룹은 만들지 않는다).
+        만들어도 되는 그룹인지는 호출하는 쪽이 정한다"""
         group = self.request("GET", "/groups/" + quote(path, safe=""), missing=True)
         if group is None:
-            if not create_if_missing or path != "default":
+            if not create_if_missing or "/" in path:
                 raise GitLabError("GITLAB_GROUP_NOT_FOUND")
             try:
-                group = self.request("POST", "/groups", {
-                    "name": "default", "path": "default", "visibility": "private"})
+                group = self.request("POST", "/groups", {"name": path, "path": path, "visibility": "private"})
             except GitLabError:
-                group = self.request("GET", "/groups/default", missing=True)
+                # 동시에 만들었거나 POST 응답만 유실된 경우: 다시 조회해서 있으면 그대로 쓴다
+                group = self.request("GET", "/groups/" + quote(path, safe=""), missing=True)
                 if group is None:
                     raise GitLabError("GITLAB_GROUP_CREATE_FAILED") from None
         if group.get("full_path") != path or not isinstance(group.get("id"), int) or group["id"] <= 0:
@@ -65,11 +51,11 @@ class GitLabClient:
         return group
 
     def ensure_project(self, path, create_if_missing, namespace_id=None, display_name=None):
+        """프로젝트 조회. 없고 create_if_missing이면 namespace_id 그룹 아래에 private·main 브랜치·README로 만든다"""
         project = self.request("GET", "/projects/" + quote(path, safe=""), missing=True)
         if project is None:
             if not create_if_missing:
                 raise GitLabError("GITLAB_PROJECT_NOT_FOUND")
-            namespace_id = namespace_id or config.GITLAB_NAMESPACE_ID
             if not namespace_id:
                 raise GitLabError("GITLAB_NAMESPACE_NOT_CONFIGURED")
             try:
@@ -113,8 +99,8 @@ class GitLabClient:
         return projects
 
     def revoke_named_tokens(self, project_id, name):
-        # A lost POST response cannot recover the token value. Revoke by the reserved
-        # Notebook ID name before retrying; never log the upstream response.
+        """name으로 발급된 프로젝트 액세스 토큰을 모두 폐기한다.
+        발급(POST) 응답을 잃으면 토큰 값을 다시 알 수 없으므로, 재시도 전에 이름으로 찾아 정리한다 (응답 본문은 기록하지 않음)"""
         ids = []
         page = 1
         while True:
@@ -128,12 +114,14 @@ class GitLabClient:
         for token_id in ids:
             self.revoke(project_id, token_id)
 
-    def project_token(self, project_id, name, access_level=None, ttl_days=None):
-        level, days = token_policy(access_level, ttl_days)
+    def project_token(self, project_id, name, access_level, ttl_days):
+        """write_repository 권한의 프로젝트 액세스 토큰 발급. 권한(access_level)·유효기간(ttl_days)은 호출하는 쪽 정책.
+        발급이 실패하면 같은 이름의 토큰을 정리하고 오류를 올린다"""
         try:
             token = self.request("POST", f"/projects/{project_id}/access_tokens", {
                 "name": name, "scopes": ["write_repository"],
-                "access_level": level, "expires_at": (datetime.now(timezone.utc).date() + timedelta(days=days)).isoformat()})
+                "access_level": access_level,
+                "expires_at": (datetime.now(timezone.utc).date() + timedelta(days=ttl_days)).isoformat()})
             if not token.get("token") or not token.get("id") or not token.get("expires_at"):
                 raise GitLabError("GITLAB_TOKEN_CREATE_FAILED")
         except GitLabError:

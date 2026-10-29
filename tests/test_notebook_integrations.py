@@ -3,13 +3,16 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from fastapi import HTTPException
-from app.notebook.catalog import images, parse_images
-from app.notebook.client import manifest
-from app.notebook.client_exception import NotebookApiException
-from app.notebook.schema import Git
-from app.notebook.git_secret import GitCredentialSecret
-from app.notebook.gitlab import provision, cleanup
-from app.gitlab.client import GitLabClient, GitLabError
+from app.notebook.image.mapper import to_image_options
+from app.notebook import image_service
+from app.notebook.notebook.spec import NotebookSpec
+from app.notebook.k8s.manifest import notebook_cr_manifest
+from app.notebook.k8s.exception import NotebookApiException
+from app.notebook.gitlab.schema import Git
+from app.notebook.gitlab.secret import GitCredentialSecret
+from app.notebook.gitlab.provisioner import provision, cleanup
+from app.gitlab.client import GitLabClient
+from app.gitlab.client_exception import GitLabError
 from app.core.config import config
 from pydantic import ValidationError
 
@@ -24,40 +27,40 @@ CONFIG = '''spawnerFormDefaults:
 
 class IntegrationTests(unittest.TestCase):
     def test_catalog_groups_and_duplicates(self):
-        result = parse_images(CONFIG)
+        result = to_image_options(CONFIG)
         self.assertEqual(len(result), 2)
         self.assertTrue(result[0]["default"])
         self.assertEqual(result[1]["ide"], "vscode")
 
     def test_invalid_catalog_is_not_allowed(self):
         with self.assertRaises(HTTPException):
-            parse_images("spawnerFormDefaults: {image: {options: bad}}")
+            to_image_options("spawnerFormDefaults: {image: {options: bad}}")
 
     def test_configmap_ambiguity(self):
         client = Mock()
         cm = SimpleNamespace(data={"spawner_ui_config.yaml": CONFIG})
         client.list_config_maps.return_value = [cm, cm]
         with self.assertRaises(HTTPException):
-            images(client)
+            image_service.images(client)
 
     def test_configmap_loaded(self):
         client = Mock()
         client.list_config_maps.return_value = [SimpleNamespace(data={"spawner_ui_config.yaml": CONFIG})]
-        self.assertEqual(images(client)[0]["value"], "jupyter:v1")
+        self.assertEqual(image_service.images(client)[0]["value"], "jupyter:v1")
         client.list_config_maps.assert_called_once_with(config.NOTEBOOK_CONFIGMAP_NAMESPACE, config.NOTEBOOK_CONFIGMAP_SELECTOR)
 
     def test_named_configmap_is_read_directly(self):
         client = Mock()
         client.read_config_map.return_value = SimpleNamespace(data={"spawner_ui_config.yaml": CONFIG})
         with patch.object(config, "NOTEBOOK_CONFIGMAP_NAME", "spawner"):
-            self.assertEqual(images(client)[0]["value"], "jupyter:v1")
+            self.assertEqual(image_service.images(client)[0]["value"], "jupyter:v1")
         client.read_config_map.assert_called_once_with(config.NOTEBOOK_CONFIGMAP_NAMESPACE, "spawner")
 
     def test_configmap_failure_is_503(self):
         client = Mock()
         client.list_config_maps.side_effect = NotebookApiException()
         with self.assertRaises(HTTPException) as caught:
-            images(client)
+            image_service.images(client)
         self.assertEqual(caught.exception.detail, "NOTEBOOK_IMAGE_CATALOG_UNAVAILABLE")
 
     def test_managed_git_contract(self):
@@ -71,7 +74,7 @@ class IntegrationTests(unittest.TestCase):
     def test_push_credentials_are_mounted_only_when_enabled(self):
         spec = test_notebook.spec()
         spec["git"].update(credentialSecret="project-secret", pushEnabled=True)
-        pod = manifest("nb", "ns", spec, "git-image")["spec"]["template"]["spec"]
+        pod = notebook_cr_manifest("nb", "ns", NotebookSpec(spec), "git-image")["spec"]["template"]["spec"]
         self.assertIn({"name": "GIT_ASKPASS", "value": "/git-auth/askpass"}, pod["containers"][0]["env"])
         self.assertTrue(any(m["name"] == "git-auth" for m in pod["containers"][0]["volumeMounts"]))
 

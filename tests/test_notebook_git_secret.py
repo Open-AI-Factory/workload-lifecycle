@@ -2,9 +2,9 @@ import test_notebook
 import unittest
 from types import SimpleNamespace as S
 
-from app.notebook.git_secret import (ASKPASS_KEY, GITLAB_PROJECT_LABEL, TOKEN_EXPIRES_AT_ANNOTATION,
-                                     TOKEN_ID_ANNOTATION, TOKEN_KEY, GitCredentialSecret)
-from app.notebook.labels import NOTEBOOK_LABEL
+from app.notebook.gitlab.secret import (ASKPASS_KEY, GITLAB_PROJECT_LABEL, TOKEN_EXPIRES_AT_ANNOTATION,
+                                        TOKEN_ID_ANNOTATION, TOKEN_KEY, GitCredentialSecret)
+from app.notebook.k8s.labels import NOTEBOOK_LABEL
 
 
 def secret(labels=None, annotations=None, data=None):

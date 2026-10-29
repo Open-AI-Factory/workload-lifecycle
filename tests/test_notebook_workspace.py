@@ -5,26 +5,26 @@ from unittest.mock import Mock, patch
 from fastapi import HTTPException
 from app.core.config import config
 from app.notebook.workspace import WorkspaceResolver
-from app.notebook.service import prepare, get_notebook
-from app.notebook.schema import Create
-from app.notebook.cr import NotebookCR
+from app.notebook import image_service, notebook_service
+from app.notebook.notebook.schema import Create
+from app.notebook.k8s.cr import NotebookCR
 from app.endpoint.notebook import listing
 
 
 class WorkspaceTests(unittest.TestCase):
     def test_preview_skips_all_git_validation(self):
-        from app.notebook.schema import Preview
+        from app.notebook.notebook.schema import Preview
         body = test_notebook.body()
         body["git"] = {"repositoryUrl": "invalid", "projectName": "invalid value"}
         with patch.object(config, "NOTEBOOK_GIT_IMAGE", ""):
-            _, result, _ = prepare(Preview(**body), [{"value": "allowed-image", "ide": "jupyter"}], validate_git=False)
+            _, result, _ = notebook_service.prepare(Preview(**body), [{"value": "allowed-image", "ide": "jupyter"}], validate_git=False)
         self.assertNotIn("git", result)
 
     def test_preview_does_not_require_git(self):
-        from app.notebook.schema import Preview
+        from app.notebook.notebook.schema import Preview
         body = test_notebook.body()
         body.pop("git")
-        _, result, _ = prepare(Preview(**body), [{"value": "allowed-image", "ide": "jupyter"}], validate_git=False)
+        _, result, _ = notebook_service.prepare(Preview(**body), [{"value": "allowed-image", "ide": "jupyter"}], validate_git=False)
         self.assertNotIn("git", result)
 
     def setUp(self):
@@ -42,7 +42,7 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_year_one_images_without_namespace(self):
         from app.endpoint.notebook import image_list
-        with patch.object(config, "NOTEBOOK_WORKSPACE_ENABLED", False), patch.object(config, "NOTEBOOK_NAMESPACE", ""), patch("app.endpoint.notebook.images", return_value=[]):
+        with patch.object(config, "NOTEBOOK_WORKSPACE_ENABLED", False), patch.object(config, "NOTEBOOK_NAMESPACE", ""), patch.object(image_service, "images", return_value=[]):
             result = image_list()
             self.assertIn("items", result)
             self.assertNotIn("workspaceId", result)
@@ -72,9 +72,9 @@ class WorkspaceTests(unittest.TestCase):
         body["workspaceId"] = "research"
         gl = Mock()
         gl.find_project.return_value = None
-        with patch.object(config, "NOTEBOOK_GIT_IMAGE", "git-image"), patch("app.notebook.repositories.GitLabClient", return_value=gl), \
+        with patch.object(config, "NOTEBOOK_GIT_IMAGE", "git-image"), patch("app.notebook.gitlab.service.GitLabClient", return_value=gl), \
                 patch.object(config, "GITLAB_NOTEBOOK_TOKEN_ACCESS_LEVEL", 30), patch.object(config, "GITLAB_NOTEBOOK_TOKEN_TTL_DAYS", 7):
-            _, prepared, context = prepare(Create(**body), [{"value": "allowed-image", "ide": "jupyter"}])
+            _, prepared, context = notebook_service.prepare(Create(**body), [{"value": "allowed-image", "ide": "jupyter"}])
         self.assertEqual(prepared["workspaceId"], "research")
         self.assertEqual(context.namespace, "research-ns")
         self.assertNotIn("ownerLabel", prepared)
@@ -83,18 +83,19 @@ class WorkspaceTests(unittest.TestCase):
     def test_deleted_notebook_not_found(self):
         db = Mock()
         db.get.return_value = SimpleNamespace(workspace_id="research", state="DELETED")
-        with self.assertRaises(HTTPException) as caught:
-            get_notebook(db, "nb")
+        with test_notebook.use_session(db), self.assertRaises(HTTPException) as caught:
+            notebook_service.get_notebook("nb")
         self.assertEqual(caught.exception.status_code, 404)
 
     def test_saved_namespace_survives_mapping_change(self):
         db = Mock()
         db.get.return_value = SimpleNamespace(workspace_id="research", state="RUNNING", namespace="old-ns")
-        self.assertEqual(get_notebook(db, "nb").namespace, "old-ns")
+        with test_notebook.use_session(db):
+            self.assertEqual(notebook_service.get_notebook("nb").namespace, "old-ns")
 
     def test_listing_filters_workspace(self):
-        with patch("app.endpoint.notebook.session_factory") as factory:
-            db = factory.return_value.__enter__.return_value
+        db = Mock()
+        with test_notebook.use_session(db):
             db.scalars.return_value.all.return_value = []
             self.assertEqual(listing("research"), [])
             statement = db.scalars.call_args.args[0]
@@ -107,7 +108,7 @@ class WorkspaceTests(unittest.TestCase):
         client = Mock()
         client.get_notebook_cr.return_value = NotebookCR({"metadata": {}})
         client.exists_notebook_pods.return_value = False
-        from app.notebook.reconcile import reconcile
+        from app.notebook.reconcile.reconciler import reconcile
         reconcile(row, client)
         client.set_stop_annotation.assert_called_once_with("old-ns", row.id)
 
