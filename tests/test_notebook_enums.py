@@ -3,7 +3,7 @@ import json
 import unittest
 
 from app.notebook.enums import Ide, NotebookDesiredState, NotebookOperation, NotebookState, ResourceSource, VolumeKind, VolumePolicy
-from app.notebook.schema import Create, Delete
+from app.notebook.notebook.schema import Create, Delete
 
 
 class EnumContractTests(unittest.TestCase):

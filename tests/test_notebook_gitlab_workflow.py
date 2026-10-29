@@ -9,17 +9,17 @@ from pydantic import SecretStr
 import requests
 
 from app.core.config import config
-from app.gitlab.client import GitLabClient, GitLabError
-from app.notebook.client_exception import NotebookApiException
-from app.notebook.git_secret import GitCredentialSecret
-from app.notebook.gitlab import provision, cleanup
-from app.notebook.schema import Create
-from app.notebook.service import prepare
-from app.notebook.service import read
-from app.notebook.reconcile import reconcile
-from app.notebook.errors import NotebookOperationError
-from app.notebook.worker import sync_once
-from app.notebook.model import Notebook
+from app.gitlab.client import GitLabClient
+from app.gitlab.client_exception import GitLabError
+from app.notebook.k8s.exception import NotebookApiException
+from app.notebook.gitlab.secret import GitCredentialSecret
+from app.notebook.gitlab.provisioner import provision, cleanup
+from app.notebook.notebook.schema import Create
+from app.notebook import image_service, notebook_service, reconcile_service
+from app.notebook.notebook.mapper import to_notebook_detail
+from app.notebook.reconcile.reconciler import reconcile
+from app.notebook.exception import NotebookOperationError
+from app.notebook.notebook.model import Notebook
 from datetime import datetime, timezone
 from app.endpoint.notebook import notebook_router
 
@@ -43,8 +43,8 @@ class GitLabWorkflowTests(unittest.TestCase):
         # project: GitLab에 이미 있는 저장소(find_project 결과). None이면 없음
         gl = Mock()
         gl.find_project.return_value = project
-        with patch("app.notebook.repositories.GitLabClient", return_value=gl):
-            return prepare(self.request(git), [{"value": "allowed-image", "ide": "jupyter"}])[1]
+        with patch("app.notebook.gitlab.service.GitLabClient", return_value=gl):
+            return notebook_service.prepare(self.request(git), [{"value": "allowed-image", "ide": "jupyter"}])[1]
 
     def existing(self, **overrides):
         project = {"id": 42, "name": "Existing", "path": "Existing-Repo", "path_with_namespace": "default/Existing-Repo",
@@ -155,13 +155,13 @@ class GitLabWorkflowTests(unittest.TestCase):
 
     def test_repository_lookup_uses_managed_group_and_gitlab_errors_are_503(self):
         gl = Mock()
-        with patch("app.notebook.repositories.GitLabClient", return_value=gl):
+        with patch("app.notebook.gitlab.service.GitLabClient", return_value=gl):
             gl.find_project.return_value = None
-            prepare(self.request(), [{"value": "allowed-image", "ide": "jupyter"}])
+            notebook_service.prepare(self.request(), [{"value": "allowed-image", "ide": "jupyter"}])
             gl.find_project.assert_called_once_with("default/training")
             gl.find_project.side_effect = GitLabError("GITLAB_CONNECTION_FAILED")
             with self.assertRaises(HTTPException) as caught:
-                prepare(self.request(), [{"value": "allowed-image", "ide": "jupyter"}])
+                notebook_service.prepare(self.request(), [{"value": "allowed-image", "ide": "jupyter"}])
         self.assertEqual((caught.exception.status_code, caught.exception.detail), (503, "GITLAB_UNAVAILABLE"))
 
     def test_provision_fills_default_branch_when_ref_omitted(self):
@@ -201,7 +201,7 @@ class GitLabWorkflowTests(unittest.TestCase):
     def test_provision_stops_when_selected_project_was_replaced(self):
         row, client, api = self.row(), Mock(), self.provision_api()
         row.spec["git"]["projectId"] = 99   # 선택 당시 ID와 현재 경로의 프로젝트 ID가 다름
-        with self.assertRaises(GitLabError) as caught:
+        with self.assertRaises(NotebookOperationError) as caught:
             provision(row, client, api)
         self.assertEqual(caught.exception.code, "GITLAB_PROJECT_PATH_MISMATCH")
         api.project_token.assert_not_called()
@@ -215,8 +215,9 @@ class GitLabWorkflowTests(unittest.TestCase):
     def test_unset_policy_fails_before_provisioning_writes(self):
         row, api = self.row(), self.provision_api()
         row.spec["git"]["tokenAccessLevel"] = 0
-        with self.assertRaises(GitLabError):
+        with self.assertRaises(NotebookOperationError) as caught:
             provision(row, Mock(), api)
+        self.assertEqual(caught.exception.code, "GITLAB_TOKEN_POLICY_NOT_CONFIGURED")
         api.ensure_group.assert_not_called()
         api.project_token.assert_not_called()
         with patch.object(config, "GITLAB_NOTEBOOK_TOKEN_TTL_DAYS", 0):
@@ -238,6 +239,18 @@ class GitLabWorkflowTests(unittest.TestCase):
         api = self.api([None, GitLabError("GITLAB_REQUEST_FAILED"), {"id": 2, "full_path": "default"}])
         self.assertEqual(api.ensure_group("default", True)["id"], 2)
         self.assertEqual(api.request.call_count, 3)
+
+    def test_missing_group_is_created_with_its_own_path(self):
+        # 만들어도 되는 그룹인지는 Notebook(createGroupIfMissing)이 정하고, client는 받은 경로 그대로 만든다
+        api = self.api([None, {"id": 3, "full_path": "team"}])
+        self.assertEqual(api.ensure_group("team", True)["id"], 3)
+        self.assertEqual(api.request.call_args.args, ("POST", "/groups", {"name": "team", "path": "team", "visibility": "private"}))
+
+    def test_project_creation_needs_namespace_id(self):
+        api = self.api([None])
+        with self.assertRaises(GitLabError) as caught:
+            api.ensure_project("default/repo", True)
+        self.assertEqual(caught.exception.code, "GITLAB_NAMESPACE_NOT_CONFIGURED")
 
     def test_other_missing_groups_are_not_created(self):
         api = self.api([None])
@@ -335,9 +348,10 @@ class GitLabWorkflowTests(unittest.TestCase):
     def test_configured_namespace_id_mismatch_stops_before_project_creation(self):
         with patch.object(config, "GITLAB_NAMESPACE_ID", 3):
             api = self.provision_api()
-            with self.assertRaises(GitLabError):
+            with self.assertRaises(NotebookOperationError) as caught:
                 provision(self.row(), Mock(), api)
             api.ensure_project.assert_not_called()
+        self.assertEqual(caught.exception.code, "GITLAB_NAMESPACE_MISMATCH")
 
     def test_reconciler_provisions_git_before_notebook_creation(self):
         row, client, api = self.row(), Mock(), self.provision_api()
@@ -351,11 +365,11 @@ class GitLabWorkflowTests(unittest.TestCase):
         client.create_secret.side_effect = lambda *a: events.append("secret")
         client.create_notebook_cr.side_effect = lambda *a: events.append("notebook")
         # Secret·PVC 규칙 자체는 test_notebook_resources에서 검증
-        with patch("app.notebook.gitlab.GitLabClient", return_value=api), \
-                patch("app.notebook.reconcile.check_git_secret"), patch("app.notebook.reconcile.ensure_volumes"):
+        with patch("app.notebook.gitlab.provisioner.GitLabClient", return_value=api), \
+                patch("app.notebook.reconcile.reconciler.validate_git_secret"), patch("app.notebook.reconcile.reconciler.ensure_volumes"):
             reconcile(row, client)
         self.assertEqual(events, ["group", "project", "token", "secret", "notebook"])
-        self.assertEqual(client.create_notebook_cr.call_args.args[2]["git"]["projectId"], 7)
+        self.assertEqual(client.create_notebook_cr.call_args.args[2].git.project_id, 7)
         self.assertNotIn("fake", str(row.spec))
 
     def test_revoke_failure_keeps_secret_for_retry(self):
@@ -372,6 +386,25 @@ class GitLabWorkflowTests(unittest.TestCase):
         cleanup(row, client, api)
         api.ensure_project.assert_called_once_with("default/training", False)
         api.revoke_named_tokens.assert_called_once_with(7, row.id)
+
+    def test_cleanup_revokes_by_name_when_secret_token_info_is_broken(self):
+        row, client, api = self.row(), Mock(), self.provision_api()
+        client.read_secret.return_value = self.secret(row, token_id="not-a-number")
+        cleanup(row, client, api)
+        api.revoke.assert_not_called()                                 # 토큰 ID를 알 수 없음
+        api.revoke_named_tokens.assert_called_once_with(7, row.id)     # 프로젝트는 Secret 라벨에서
+        client.delete_secret.assert_called_once_with(row.namespace, "nb-git")
+
+    def test_cleanup_secret_of_other_notebook_is_untouched(self):
+        row, client, api = self.row(), Mock(), self.provision_api()
+        other = self.row()
+        other.id = "nb-other"
+        client.read_secret.return_value = self.secret(other)
+        with self.assertRaises(NotebookOperationError) as caught:
+            cleanup(row, client, api)
+        self.assertEqual(caught.exception.code, "GIT_CREDENTIAL_ACCESS_DENIED")
+        api.revoke_named_tokens.assert_not_called()
+        client.delete_secret.assert_not_called()
 
     def test_cleanup_secret_read_failure_does_not_revoke(self):
         row, client, api = self.row(), Mock(), self.provision_api()
@@ -410,7 +443,7 @@ class GitLabWorkflowTests(unittest.TestCase):
 
     def model_row(self):
         """sync_once는 Notebook 모델 메서드(mark_failed 등)를 쓰므로 실제 모델 객체로 만든다"""
-        return Notebook(**vars(self.row()))
+        return self.row()
 
     def test_reconciler_persists_only_allowlisted_error_and_logs_no_upstream_text(self):
         row, client, db = self.model_row(), Mock(), Mock()
@@ -419,10 +452,9 @@ class GitLabWorkflowTests(unittest.TestCase):
         db.scalar.return_value = True
         db.scalars.return_value.all.return_value = [row]
         client.get_notebook_cr.side_effect = GitLabError("fake-sensitive-response")
-        with patch("app.notebook.worker.session_factory") as factory:
-            factory.return_value.__enter__.return_value = db
-            with self.assertLogs("app.notebook.worker", level="WARNING") as logs:
-                sync_once(client)
+        with test_notebook.use_session(db):
+            with self.assertLogs("app.notebook.reconcile.service", level="WARNING") as logs:
+                reconcile_service.sync_once(client)
         self.assertEqual(row.error, "GITLAB_REQUEST_FAILED")
         self.assertEqual(row.operation, "FAILED")
         self.assertNotIn("fake-sensitive-response", str(logs.output))
@@ -437,10 +469,9 @@ class GitLabWorkflowTests(unittest.TestCase):
             db.scalar.return_value = True
             db.scalars.return_value.all.return_value = [row]
             client.get_notebook_cr.side_effect = error
-            with patch("app.notebook.worker.session_factory") as factory:
-                factory.return_value.__enter__.return_value = db
-                with self.assertLogs("app.notebook.worker", level="WARNING") as logs:
-                    sync_once(client)
+            with test_notebook.use_session(db):
+                with self.assertLogs("app.notebook.reconcile.service", level="WARNING") as logs:
+                    reconcile_service.sync_once(client)
             self.assertEqual((row.operation, row.error), ("DELETE_FAILED", expected))
             self.assertNotIn("fake-upstream-body", str(logs.output))
 
@@ -458,7 +489,7 @@ class GitLabWorkflowTests(unittest.TestCase):
         row = self.row()
         row.workspace_id, row.created_at = "default", datetime.now(timezone.utc)
         row.conditions, row.error = [], None
-        with patch("app.endpoint.notebook.action", return_value=read(row)) as action:
+        with patch.object(notebook_service, "action", return_value=to_notebook_detail(row)) as action:
             response = TestClient(app).delete("/api/notebooks/nb-test")
         self.assertEqual(response.status_code, 202)
         action.assert_called_once_with("nb-test", "DELETED", {})
@@ -466,7 +497,7 @@ class GitLabWorkflowTests(unittest.TestCase):
     def test_endpoints_do_not_require_authorization_header(self):
         app = FastAPI()
         app.include_router(notebook_router)
-        with patch("app.endpoint.notebook.images", return_value=[]):
+        with patch.object(image_service, "images", return_value=[]):
             response = TestClient(app).get("/api/notebook-images")
         self.assertEqual(response.status_code, 200)
 

@@ -57,3 +57,16 @@ class Ide(StrEnum):
     JUPYTER = "jupyter"
     VSCODE = "vscode"
     RSTUDIO = "rstudio"
+
+
+class ImageSource(StrEnum):
+    """이미지 카탈로그를 어디서 읽을지 (NOTEBOOK_IMAGE_SOURCE)"""
+    STATIC = "STATIC"           # NOTEBOOK_IMAGES 설정값 (Jupyter 전용)
+    CONFIGMAP = "CONFIGMAP"     # Kubeflow spawner ConfigMap의 spawner_ui_config.yaml
+
+
+class AccessMode(StrEnum):
+    """PVC 접근 모드. ReadOnlyMany는 Pod에 읽기 전용으로 마운트한다"""
+    READ_WRITE_ONCE = "ReadWriteOnce"
+    READ_ONLY_MANY = "ReadOnlyMany"
+    READ_WRITE_MANY = "ReadWriteMany"

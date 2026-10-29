@@ -51,6 +51,9 @@ class Config(BaseSettings):
     NOTEBOOK_MAX_MEMORY_GI: float = 128
     NOTEBOOK_SYNC_SECONDS: int = 10
     NOTEBOOK_OPERATION_TIMEOUT: int = 300
+    # Kubernetes API 호출 타임아웃(초). 연결은 짧게, 읽기는 API 서버 자체 상한(60초)보다 짧게
+    NOTEBOOK_K8S_CONNECT_TIMEOUT: int = 5
+    NOTEBOOK_K8S_READ_TIMEOUT: int = 30
     NOTEBOOK_PUBLIC_BASE_URL: str = ""
     NOTEBOOK_GIT_IMAGE: str = ""
     # 1차년도 단일 계정 기준 Git 커밋 작성자
