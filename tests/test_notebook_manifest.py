@@ -2,6 +2,7 @@ import test_notebook
 import json
 import unittest
 
+from app.notebook.spec import NotebookSpec
 from app.notebook.k8s.manifest import notebook_cr_manifest, notebook_prefix
 
 
@@ -20,25 +21,25 @@ class NotebookManifestTests(unittest.TestCase):
     def test_prefix_is_kubeflow_path(self):
         # notebook-controller가 VirtualService를 만드는 경로와 같아야 접속된다
         self.assertEqual(notebook_prefix("ns", "nb"), "/notebook/ns/nb")
-        container = pod_of(notebook_cr_manifest("nb", "ns", spec(), "git"))["containers"][0]
+        container = pod_of(notebook_cr_manifest("nb", "ns", NotebookSpec(spec()), "git"))["containers"][0]
         self.assertIn({"name": "NB_PREFIX", "value": "/notebook/ns/nb"}, container["env"])
 
     def test_pvc_mounts_read_only_by_access_mode(self):
-        mounts = pod_of(notebook_cr_manifest("nb", "ns", spec(), "git"))["containers"][0]["volumeMounts"]
+        mounts = pod_of(notebook_cr_manifest("nb", "ns", NotebookSpec(spec()), "git"))["containers"][0]["volumeMounts"]
         self.assertEqual([(m["name"], m["readOnly"]) for m in mounts], [("code", False), ("data", True)])
 
     def test_gpu_in_requests_and_limits(self):
-        resources = pod_of(notebook_cr_manifest("nb", "ns", spec(gpu=2), "git"))["containers"][0]["resources"]
+        resources = pod_of(notebook_cr_manifest("nb", "ns", NotebookSpec(spec(gpu=2)), "git"))["containers"][0]["resources"]
         self.assertEqual(resources["requests"]["nvidia.com/gpu"], "2")
         self.assertEqual(resources["limits"]["nvidia.com/gpu"], "2")
 
     def test_shared_memory_added_only_when_requested(self):
-        self.assertNotIn("shm", [v["name"] for v in pod_of(notebook_cr_manifest("nb", "ns", spec(), "git"))["volumes"]])
-        pod = pod_of(notebook_cr_manifest("nb", "ns", spec(shared_memory=True), "git"))
+        self.assertNotIn("shm", [v["name"] for v in pod_of(notebook_cr_manifest("nb", "ns", NotebookSpec(spec()), "git"))["volumes"]])
+        pod = pod_of(notebook_cr_manifest("nb", "ns", NotebookSpec(spec(shared_memory=True)), "git"))
         self.assertIn({"name": "shm", "mountPath": "/dev/shm"}, pod["containers"][0]["volumeMounts"])
 
     def test_ide_annotations(self):
-        annotations = lambda ide: notebook_cr_manifest("nb", "ns", spec(ide), "git")["metadata"]["annotations"]
+        annotations = lambda ide: notebook_cr_manifest("nb", "ns", NotebookSpec(spec(ide)), "git")["metadata"]["annotations"]
         self.assertEqual(annotations("jupyter"), {})
         self.assertEqual(annotations("vscode"), {"notebooks.kubeflow.org/http-rewrite-uri": "/"})
         headers = json.loads(annotations("rstudio")["notebooks.kubeflow.org/http-headers-request-set"])
@@ -48,7 +49,7 @@ class NotebookManifestTests(unittest.TestCase):
         def build(**git):
             s = spec()
             s["git"] = {"repositoryUrl": "https://g/x.git", "ref": "main", "directory": "project", **git}
-            return pod_of(notebook_cr_manifest("nb", "ns", s, "git-image"))
+            return pod_of(notebook_cr_manifest("nb", "ns", NotebookSpec(s), "git-image"))
         names = lambda items: [item["name"] for item in items]
 
         anonymous = build(pushEnabled=True)   # Secret이 없으면 push 허용이어도 인증을 열지 않는다

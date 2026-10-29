@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from app.notebook.k8s.exception import NotebookApiException
 from app.notebook.workspace import WorkspaceContext
 from app.notebook.volume.pvc import NotebookPvc
+from app.notebook.model import Notebook
 from app.notebook.volume.service import list_volumes
 
 
@@ -32,7 +33,7 @@ class VolumeListTests(unittest.TestCase):
         self.assertTrue(self.listing()[0]["reusable"])
 
     def test_assigned_stopped_notebook_is_not_reusable(self):
-        self.db.scalars.return_value.all.return_value=[S(id="nb",workspace_id="default",state="STOPPED",spec={"volumes":[{"name":"code","kind":"WORKSPACE"}]})]
+        self.db.scalars.return_value.all.return_value=[Notebook(id="nb",workspace_id="default",state="STOPPED",spec={"volumes":[{"name":"code","kind":"WORKSPACE"}]})]
         result=self.listing()[0]
         self.assertEqual(result["assignedNotebookIds"],["nb"])
         self.assertEqual(result["reasonCode"],"PVC_ALREADY_ASSIGNED")
@@ -42,7 +43,7 @@ class VolumeListTests(unittest.TestCase):
         self.assertEqual(self.listing(),[])
 
     def test_other_workspace_pvc_hidden(self):
-        self.db.scalars.return_value.all.return_value=[S(id="nb",workspace_id="research",state="DELETED",spec={"volumes":[{"name":"code","kind":"WORKSPACE"}]})]
+        self.db.scalars.return_value.all.return_value=[Notebook(id="nb",workspace_id="research",state="DELETED",spec={"volumes":[{"name":"code","kind":"WORKSPACE"}]})]
         self.assertEqual(self.listing(),[])
 
     def test_pvc_referenced_by_stopped_notebook_cr_not_reusable(self):

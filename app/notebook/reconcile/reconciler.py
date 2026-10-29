@@ -85,7 +85,7 @@ def _reconcile_create(row: Notebook, client: NotebookClient):
     provision(row, client)                        # GitLab 저장소·브랜치 보호·토큰·Secret
     validate_git_secret(row, client)
     ensure_volumes(row, client)
-    client.create_notebook_cr(row.namespace, row.id, row.spec, config.NOTEBOOK_GIT_IMAGE)
+    client.create_notebook_cr(row.namespace, row.id, row.notebook_spec, config.NOTEBOOK_GIT_IMAGE)
 
 
 def _reconcile_running(row: Notebook, client: NotebookClient, cr: NotebookCR):

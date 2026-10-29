@@ -6,9 +6,10 @@
 from fastapi import HTTPException
 
 from app.core.config import config
-from app.notebook.enums import AccessMode, ResourceSource, VolumeKind
+from app.notebook.enums import AccessMode, VolumeKind
 from app.notebook.exception import NotebookOperationError
 from app.notebook.volume.pvc import NotebookPvc
+from app.notebook.volume.spec import VolumeSpec
 
 
 def validate_volume_options(volumes: list) -> None:
@@ -30,9 +31,9 @@ def validate_not_mounted(names: set[str], mounted: set[str]) -> None:
         raise HTTPException(409, "PVC_IN_USE")
 
 
-def validate_requested_volume(volume: dict, pvc: NotebookPvc | None) -> None:
+def validate_requested_volume(volume: VolumeSpec, pvc: NotebookPvc | None) -> None:
     """생성 요청의 볼륨 하나. pvc는 같은 이름으로 조회한 결과(없으면 None)"""
-    if volume["source"] == ResourceSource.NEW:
+    if volume.is_new:
         _validate_new_volume(pvc)
         return
     _validate_existing_volume(pvc)

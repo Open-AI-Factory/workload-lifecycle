@@ -13,9 +13,11 @@ os.environ.update(ENV="prod", DB_HOST="localhost", DB_USER_NAME="test", DB_PASSW
 from pydantic import ValidationError
 from app.notebook.gitlab.schema import Git
 from app.notebook.schema import Create, Resources
+from app.notebook.spec import NotebookSpec
 from app.notebook.k8s.manifest import notebook_cr_manifest
 from app.notebook.reconcile.reconciler import reconcile
 from app.notebook.k8s.cr import NotebookCR
+from app.notebook.model import Notebook
 from app.notebook.k8s.pods import NotebookPods
 from app.notebook.volume.pvc import NotebookPvc
 
@@ -37,8 +39,8 @@ def spec():
 
 def row(desired):
     s = spec()
-    return SimpleNamespace(id="nb-test", namespace="test", spec=s, desired_state=desired,
-                           state="RUNNING", operation="DELETING", policies={"data": "DELETE"})
+    return Notebook(id="nb-test", namespace="test", spec=s, desired_state=desired,
+                    state="RUNNING", operation="DELETING", policies={"data": "DELETE"})
 
 
 class NotebookTests(unittest.TestCase):
@@ -60,7 +62,7 @@ class NotebookTests(unittest.TestCase):
         s = spec()
         s["resources"]["gpu"] = 2
         s["git"]["credentialSecret"] = "git-secret"
-        pod = notebook_cr_manifest("nb-test", "test", s, "git-image")["spec"]["template"]["spec"]
+        pod = notebook_cr_manifest("nb-test", "test", NotebookSpec(s), "git-image")["spec"]["template"]["spec"]
         self.assertEqual(pod["containers"][0]["resources"]["limits"]["nvidia.com/gpu"], "2")
         self.assertFalse(any(m["name"] == "git-auth" for m in pod["containers"][0]["volumeMounts"]))
         self.assertIn('if [ -d "$target/.git" ]; then', pod["initContainers"][0]["command"][2])
@@ -294,7 +296,7 @@ class NotebookTests(unittest.TestCase):
             reconcile(r, client)
         provision.assert_called_once_with(r, client)   # CR 생성 전에 GitLab 준비
         self.assertEqual(events, ["git", "secret", "pvc", "cr"])
-        self.assertEqual(client.create_notebook_cr.call_args.args[2]["volumes"][0]["name"], "code")
+        self.assertEqual(client.create_notebook_cr.call_args.args[2].volumes[0].name, "code")
 
 
 if __name__ == "__main__":

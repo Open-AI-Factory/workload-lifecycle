@@ -23,6 +23,7 @@ from app.notebook.model import Notebook
 from app.notebook.repository import add_notebook, find_notebook, find_notebooks, lock_namespace_volumes, lock_notebook
 from app.notebook.gitlab.schema import Git
 from app.notebook.schema import Create, Preview
+from app.notebook.spec import NotebookSpec
 from app.notebook.validator import (validate_access_ready, validate_action, validate_git_image, validate_launch,
                                     validate_notebook_found, validate_resource_limits)
 from app.notebook.volume.service import validate_volumes
@@ -47,10 +48,11 @@ def get_notebook_detail(notebook_id: str) -> dict:
 def preview(request: Preview) -> dict:
     """미리보기 API: Git을 뺀 요청·볼륨 검증 후 만들어질 Notebook CR 본문을 돌려준다 (아무것도 저장·생성하지 않음)"""
     notebook_id, spec, workspace = prepare(request, validate_git=False)
+    notebook_spec = NotebookSpec(spec)
     with session_factory() as db:
-        validate_volumes(db, workspace.namespace, spec)
+        validate_volumes(db, workspace.namespace, notebook_spec.volumes)
     return {"notebookId": notebook_id, "workspaceId": workspace.workspace_id,
-            "manifest": notebook_cr_manifest(notebook_id, workspace.namespace, spec, config.NOTEBOOK_GIT_IMAGE)}
+            "manifest": notebook_cr_manifest(notebook_id, workspace.namespace, notebook_spec, config.NOTEBOOK_GIT_IMAGE)}
 
 
 def launch(notebook_id: str, ide: str) -> dict:
@@ -112,10 +114,11 @@ def create(request: Create) -> dict:
     """생성 요청: 검증한 뒤 PENDING·CREATING 상태로 저장하고 바로 응답한다 (실제 생성은 reconcile).
     잠금 → 저장소 예약 → 볼륨 검증 → 저장을 한 트랜잭션에서 해서, 같은 저장소·볼륨을 동시에 가져가지 못하게 한다"""
     notebook_id, spec, workspace = prepare(request)
+    notebook_spec = NotebookSpec(spec)
     with session_factory() as db:
         lock_namespace_volumes(db, workspace.namespace)
-        reserve_project(db, spec["git"]["projectPath"], spec["git"].get("projectId"))
-        validate_volumes(db, workspace.namespace, spec)
+        reserve_project(db, notebook_spec.git.project_path, notebook_spec.git.project_id)
+        validate_volumes(db, workspace.namespace, notebook_spec.volumes)
         row = to_notebook_model(notebook_id, workspace, spec)
         add_notebook(db, row)
         db.commit()

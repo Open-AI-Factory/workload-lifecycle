@@ -12,6 +12,7 @@ from app.notebook.exception import NotebookOperationError
 from app.notebook.gitlab.links import ProjectLinks
 from app.notebook.gitlab.project import GitLabProject
 from app.notebook.gitlab.secret import GitCredentialSecret
+from app.notebook.gitlab.spec import GitSpec
 from app.notebook.model import Notebook
 
 
@@ -37,12 +38,12 @@ def validate_managed_group(group: dict) -> None:
         raise GitLabError("GITLAB_NAMESPACE_MISMATCH")
 
 
-def validate_selected_project(git: dict, project: dict) -> None:
+def validate_selected_project(git: GitSpec, project: dict) -> None:
     """EXISTING: 요청 시점에 목록에서 고른 프로젝트(projectId)가 아직 그 경로에 있어야 한다.
     생성 요청 이후 이름 변경·이동돼 같은 경로가 다른 프로젝트를 가리키면 GITLAB_PROJECT_PATH_MISMATCH. NEW는 projectId가 없다"""
-    if not git.get("projectId"):
+    if not git.project_id:
         return
-    if project["id"] != git["projectId"]:
+    if project["id"] != git.project_id:
         raise GitLabError("GITLAB_PROJECT_PATH_MISMATCH")
 
 

@@ -5,10 +5,11 @@
 """
 from dataclasses import dataclass
 
-from app.notebook.enums import ResourceSource, VolumePolicy
+from app.notebook.enums import VolumePolicy
 from app.notebook.k8s.client import NotebookClient
 from app.notebook.model import Notebook
 from app.notebook.volume.pvc import NotebookPvc, pvc_manifest
+from app.notebook.volume.spec import VolumeSpec
 from app.notebook.volume.validator import (validate_deletable, validate_pvc_created_by, validate_pvc_not_assigned,
                                            validate_pvc_not_mounted, validate_reusable_pvc)
 
@@ -24,7 +25,7 @@ def ensure_volumes(row: Notebook, client: NotebookClient) -> None:
     """Notebook CR 생성 전에 PVC를 준비한다. NEW는 없으면 만들고, 이미 있는 PVC는 재사용해도 되는지 확인.
     이 시점에는 이 Notebook의 CR·Pod가 없으므로, PVC를 참조·마운트하는 것은 모두 다른 Notebook·Pod다"""
     in_use = _PvcsInUse(client.notebook_pvc_names(row.namespace), client.mounted_pvc_names(row.namespace))
-    for volume in row.spec["volumes"]:
+    for volume in row.notebook_spec.volumes:
         _ensure_volume(row, client, volume, in_use)
 
 
@@ -39,16 +40,16 @@ def delete_volumes(row: Notebook, client: NotebookClient) -> list[str]:
     return [pvc.name for pvc in pvcs]
 
 
-def _ensure_volume(row: Notebook, client: NotebookClient, volume: dict, in_use: _PvcsInUse) -> None:
-    pvc = client.read_pvc(row.namespace, volume["name"])
-    if volume["source"] == ResourceSource.NEW:
+def _ensure_volume(row: Notebook, client: NotebookClient, volume: VolumeSpec, in_use: _PvcsInUse) -> None:
+    pvc = client.read_pvc(row.namespace, volume.name)
+    if volume.is_new:
         _ensure_new_pvc(row, client, volume, pvc, in_use)
         return
     validate_reusable_pvc(pvc)
     _validate_not_in_use(pvc, in_use)
 
 
-def _ensure_new_pvc(row: Notebook, client: NotebookClient, volume: dict, pvc: NotebookPvc | None,
+def _ensure_new_pvc(row: Notebook, client: NotebookClient, volume: VolumeSpec, pvc: NotebookPvc | None,
                     in_use: _PvcsInUse) -> None:
     """NEW: 없으면 만든다. 이미 있으면 이전 주기에 이 Notebook이 만든 것이어야 하고, 다른 Notebook·Pod가 쓰지 않아야 한다"""
     if pvc is None:
@@ -75,7 +76,8 @@ def _find_pvcs_to_delete(row: Notebook, client: NotebookClient) -> list[Notebook
 
 def _volumes_to_delete(row: Notebook) -> list[str]:
     """삭제 정책이 DELETE인 PVC 이름 (미지정은 보존)"""
-    return [v["name"] for v in row.spec["volumes"] if row.policies.get(v["name"], VolumePolicy.RETAIN) == VolumePolicy.DELETE]
+    return [volume.name for volume in row.notebook_spec.volumes
+            if row.policies.get(volume.name, VolumePolicy.RETAIN) == VolumePolicy.DELETE]
 
 
 def _request_deletion(row: Notebook, client: NotebookClient, pvcs: list[NotebookPvc]) -> None:

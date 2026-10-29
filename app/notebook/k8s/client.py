@@ -28,6 +28,7 @@ from app.notebook.gitlab.secret import GitCredentialSecret
 from app.notebook.k8s.labels import NOTEBOOK_LABEL
 from app.notebook.k8s.manifest import notebook_cr_manifest, notebook_prefix
 from app.notebook.k8s.pods import NotebookPods
+from app.notebook.spec import NotebookSpec
 from app.notebook.volume.pvc import NotebookPvc
 
 
@@ -135,7 +136,7 @@ class NotebookClient:
 
 
     @_wrap_notebook_error
-    def create_notebook_cr(self, ns: str, name: str, spec: dict, git_image: str) -> None:
+    def create_notebook_cr(self, ns: str, name: str, spec: NotebookSpec, git_image: str) -> None:
         """Notebook CR 생성. 이미 있으면 무시. PVC·Git Secret 준비는 호출 전에 끝나 있어야 한다"""
         _ignore_conflict(self._custom.create_namespaced_custom_object, **_NOTEBOOK_GVR.kwargs(ns),
                          body=notebook_cr_manifest(name, ns, spec, git_image))

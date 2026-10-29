@@ -15,9 +15,11 @@ def find_project_links(db) -> ProjectLinks:
     """삭제되지 않은 Notebook의 spec.git에서 저장소 경로·프로젝트 ID를 모은다"""
     by_path, by_id = {}, {}
     for row in db.scalars(select(Notebook).where(Notebook.state != NotebookState.DELETED)).all():
-        git = (row.spec or {}).get("git") or {}
-        if git.get("projectPath"):
-            by_path[project_path_key(git["projectPath"])] = row.id
-        if git.get("projectId"):
-            by_id[git["projectId"]] = row.id
+        git = row.notebook_spec.git
+        if git is None:
+            continue
+        if git.project_path:
+            by_path[project_path_key(git.project_path)] = row.id
+        if git.project_id:
+            by_id[git.project_id] = row.id
     return ProjectLinks(by_path, by_id)

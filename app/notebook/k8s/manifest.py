@@ -5,9 +5,12 @@ Notebook CR을 받은 notebook-controller가 StatefulSet·Service·VirtualServic
 """
 import json
 
-from app.notebook.enums import AccessMode, Ide, VolumeKind
+from app.notebook.enums import Ide
 from app.notebook.gitlab.secret import ASKPASS_KEY, GIT_AUTH_DIR
+from app.notebook.gitlab.spec import GitSpec
 from app.notebook.k8s.labels import NOTEBOOK_LABEL
+from app.notebook.spec import NotebookSpec, ResourceSpec
+from app.notebook.volume.spec import VolumeSpec
 
 # Kubeflow 노트북 이미지가 여는 포트. notebook-controller가 이 포트로 Service를 만든다
 NOTEBOOK_PORT = 8888
@@ -61,53 +64,51 @@ def notebook_prefix(namespace: str, name: str) -> str:
     return f"/notebook/{namespace}/{name}"
 
 
-def notebook_cr_manifest(name: str, namespace: str, spec: dict, git_image: str) -> dict:
+def notebook_cr_manifest(name: str, namespace: str, spec: NotebookSpec, git_image: str) -> dict:
     """Notebook CR 본문. 컨테이너·PVC 볼륨을 만들고, 공유 메모리·Git clone(init container)은 필요할 때 덧붙인다"""
     pod = _pod_spec(name, namespace, spec)
-    if spec["resources"]["sharedMemory"]:
-        _add_shared_memory(pod, spec["resources"])
-    if spec.get("git"):
+    if spec.resources.shared_memory:
+        _add_shared_memory(pod, spec.resources)
+    if spec.git is not None:
         _add_git_clone(pod, spec, git_image)
     return {"apiVersion": "kubeflow.org/v1", "kind": "Notebook",
             "metadata": {"name": name, "namespace": namespace, "labels": {NOTEBOOK_LABEL: name},
-                         "annotations": _ide_annotations(spec["ide"], namespace, name)},
+                         "annotations": _ide_annotations(spec.ide, namespace, name)},
             "spec": {"template": {"metadata": {"labels": {NOTEBOOK_LABEL: name}}, "spec": pod}}}
 
 
-def _pod_spec(name: str, namespace: str, spec: dict) -> dict:
-    container = {"name": name, "image": spec["image"],
+def _pod_spec(name: str, namespace: str, spec: NotebookSpec) -> dict:
+    container = {"name": name, "image": spec.image,
                  "ports": [{"containerPort": NOTEBOOK_PORT, "name": "notebook-port"}],
                  "env": [{"name": "NB_PREFIX", "value": notebook_prefix(namespace, name)}],
-                 "resources": _container_resources(spec["resources"]),
-                 "volumeMounts": [_pvc_mount(volume) for volume in spec["volumes"]]}
+                 "resources": _container_resources(spec.resources),
+                 "volumeMounts": [_pvc_mount(volume) for volume in spec.volumes]}
     return {"automountServiceAccountToken": False,
             "securityContext": {"fsGroup": _JOVYAN_GROUP_ID},
             "containers": [container],
-            "volumes": [_pvc_volume(volume) for volume in spec["volumes"]]}
+            "volumes": [_pvc_volume(volume) for volume in spec.volumes]}
 
 
-def _container_resources(resources: dict) -> dict:
+def _container_resources(resources: ResourceSpec) -> dict:
     """requests는 요청 값, limits는 limit 값(생략하면 요청 값). GPU는 requests·limits에 같은 값"""
-    requests = {"cpu": str(resources["cpu"]), "memory": f'{resources["memoryGi"]}Gi'}
-    limits = {"cpu": str(resources.get("cpuLimit") or resources["cpu"]),
-              "memory": f'{resources.get("memoryLimitGi") or resources["memoryGi"]}Gi'}
-    if resources["gpu"]:
-        requests[_GPU_RESOURCE] = limits[_GPU_RESOURCE] = str(resources["gpu"])
+    requests = {"cpu": str(resources.cpu), "memory": f"{resources.memory_gi}Gi"}
+    limits = {"cpu": str(resources.cpu_limit), "memory": f"{resources.memory_limit_gi}Gi"}
+    if resources.gpu:
+        requests[_GPU_RESOURCE] = limits[_GPU_RESOURCE] = str(resources.gpu)
     return {"requests": requests, "limits": limits}
 
 
-def _pvc_volume(volume: dict) -> dict:
-    return {"name": volume["name"], "persistentVolumeClaim": {"claimName": volume["name"]}}
+def _pvc_volume(volume: VolumeSpec) -> dict:
+    return {"name": volume.name, "persistentVolumeClaim": {"claimName": volume.name}}
 
 
-def _pvc_mount(volume: dict) -> dict:
-    return {"name": volume["name"], "mountPath": volume["mountPath"],
-            "readOnly": volume["accessMode"] == AccessMode.READ_ONLY_MANY}
+def _pvc_mount(volume: VolumeSpec) -> dict:
+    return {"name": volume.name, "mountPath": volume.mount_path, "readOnly": volume.is_read_only}
 
 
-def _add_shared_memory(pod: dict, resources: dict) -> None:
+def _add_shared_memory(pod: dict, resources: ResourceSpec) -> None:
     """/dev/shm을 메모리 기반 볼륨으로 마운트한다 (PyTorch DataLoader 등). 크기는 요청 메모리만큼"""
-    pod["volumes"].append({"name": SHARED_MEMORY_VOLUME, "emptyDir": {"medium": "Memory", "sizeLimit": f'{resources["memoryGi"]}Gi'}})
+    pod["volumes"].append({"name": SHARED_MEMORY_VOLUME, "emptyDir": {"medium": "Memory", "sizeLimit": f"{resources.memory_gi}Gi"}})
     pod["containers"][0]["volumeMounts"].append({"name": SHARED_MEMORY_VOLUME, "mountPath": SHARED_MEMORY_DIR})
 
 
@@ -123,24 +124,24 @@ def _ide_annotations(ide: str, namespace: str, name: str) -> dict:
     return annotations
 
 
-def _add_git_clone(pod: dict, spec: dict, git_image: str) -> None:
+def _add_git_clone(pod: dict, spec: NotebookSpec, git_image: str) -> None:
     """Workspace 볼륨에 저장소를 clone하는 init container를 붙인다.
     Git Secret이 있으면 askpass로 인증하고, push가 허용되면 Notebook 컨테이너에서도 같은 인증을 쓴다"""
-    git = spec["git"]
+    git = spec.git
     container = pod["containers"][0]
     pod["initContainers"] = [_clone_container(spec, git_image)]
-    if _has_git_secret(git):
-        pod["volumes"].append(_git_auth_volume(git["credentialSecret"]))
+    if git.credential_secret:
+        pod["volumes"].append(_git_auth_volume(git.credential_secret))
     if _can_push(git):
         container["volumeMounts"].append(_git_auth_mount())
         container["env"].extend([_env("GIT_ASKPASS", _GIT_ASKPASS_PATH), _env("GIT_TERMINAL_PROMPT", "0")])
     container["env"].extend(_env(key, value) for key, value in _GIT_SSL_VERIFY_OFF.items())
 
 
-def _clone_container(spec: dict, git_image: str) -> dict:
-    git = spec["git"]
-    mounts = [{"name": _workspace_volume_name(spec), "mountPath": _CLONE_WORKSPACE_DIR}]
-    if _has_git_secret(git):
+def _clone_container(spec: NotebookSpec, git_image: str) -> dict:
+    git = spec.git
+    mounts = [{"name": spec.workspace_volume.name, "mountPath": _CLONE_WORKSPACE_DIR}]
+    if git.credential_secret:
         mounts.append(_git_auth_mount())
     return {"name": "git-clone", "image": git_image,
             "command": ["/bin/sh", "-c", _clone_script(git)], "env": _clone_env(spec),
@@ -148,27 +149,23 @@ def _clone_container(spec: dict, git_image: str) -> dict:
             "securityContext": {"runAsUser": _JOVYAN_USER_ID, "runAsGroup": _JOVYAN_GROUP_ID, "allowPrivilegeEscalation": False}}
 
 
-def _clone_script(git: dict) -> str:
+def _clone_script(git: GitSpec) -> str:
     """clone 본문 앞에 export 줄을 붙인다: 인증서 검증 끔, (Git Secret이 있으면) askpass"""
     exports = ["export " + " ".join(f"{key}={value}" for key, value in _GIT_SSL_VERIFY_OFF.items())]
-    if _has_git_secret(git):
+    if git.credential_secret:
         exports.append(f"export GIT_ASKPASS={_GIT_ASKPASS_PATH}")
     return "\n".join(exports) + "\n" + _CLONE_SCRIPT
 
 
-def _clone_env(spec: dict) -> list[dict]:
+def _clone_env(spec: NotebookSpec) -> list[dict]:
     """clone 스크립트 입력. 작성자가 있으면 clone한 저장소의 user.name·user.email로 설정된다"""
-    git = spec["git"]
-    env = [_env("GIT_URL", git["repositoryUrl"]), _env("GIT_REF", git["ref"]),
-           _env("GIT_DIRECTORY", git["directory"]), _env("GIT_TERMINAL_PROMPT", "0")]
-    author = spec.get("gitAuthor")
+    git = spec.git
+    env = [_env("GIT_URL", git.repository_url), _env("GIT_REF", git.ref),
+           _env("GIT_DIRECTORY", git.directory), _env("GIT_TERMINAL_PROMPT", "0")]
+    author = spec.git_author
     if author:
         env.extend([_env("WLM_GIT_AUTHOR_NAME", author["name"]), _env("WLM_GIT_AUTHOR_EMAIL", author["email"])])
     return env
-
-
-def _workspace_volume_name(spec: dict) -> str:
-    return next(volume["name"] for volume in spec["volumes"] if volume["kind"] == VolumeKind.WORKSPACE)
 
 
 def _git_auth_volume(secret_name: str) -> dict:
@@ -179,15 +176,11 @@ def _git_auth_mount() -> dict:
     return {"name": GIT_AUTH_VOLUME, "mountPath": GIT_AUTH_DIR, "readOnly": True}
 
 
-def _has_git_secret(git: dict) -> bool:
-    return bool(git.get("credentialSecret"))
-
-
-def _can_push(git: dict) -> bool:
+def _can_push(git: GitSpec) -> bool:
     """Notebook 안에서 push할 수 있게 인증을 열어 줄지 (Git Secret이 있고 push 허용)"""
-    if not _has_git_secret(git):
+    if not git.credential_secret:
         return False
-    return bool(git.get("pushEnabled"))
+    return git.push_enabled
 
 
 def _env(name: str, value: str) -> dict:

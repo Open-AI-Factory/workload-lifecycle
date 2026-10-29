@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from sqlalchemy import Column, DateTime, JSON, String, Text, func
 from app.core.db import Base
 from app.notebook.enums import NotebookDesiredState, NotebookOperation, NotebookState
+from app.notebook.spec import NotebookSpec
 
 
 class Notebook(Base):
@@ -21,6 +22,11 @@ class Notebook(Base):
     operation_started_at = Column(DateTime(timezone=True), server_default=func.now())
 
     @property
+    def notebook_spec(self) -> NotebookSpec:
+        """spec(JSON)을 속성으로 읽는 객체. 값을 바꿀 때는 row.spec에 새 dict를 넣는다"""
+        return NotebookSpec(self.spec)
+
+    @property
     def is_ready(self) -> bool:
         """실행 중이고 진행 중인 작업이 없으며, 계속 실행 상태를 원하는지 (접속 URL을 줄 수 있는 상태)"""
         if self.state != NotebookState.RUNNING:
@@ -32,7 +38,7 @@ class Notebook(Base):
     @property
     def is_route_ready(self) -> bool:
         """reconcile이 마지막으로 확인한 접속 경로(Service·VirtualService) 준비 여부"""
-        return bool(self.spec.get("accessRoutingReady"))
+        return self.notebook_spec.access_routing_ready
 
     @property
     def is_deleting(self) -> bool:

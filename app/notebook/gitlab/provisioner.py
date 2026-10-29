@@ -5,6 +5,7 @@
 """
 from app.gitlab.client import GitLabClient, GitLabError, token_policy
 from app.notebook.gitlab.secret import GitCredentialSecret, git_secret_manifest
+from app.notebook.gitlab.spec import GitSpec
 from app.notebook.gitlab.validator import (validate_managed_group, validate_notebook_secret, validate_reusable_secret,
                                            validate_secret_owner, validate_selected_project)
 from app.notebook.k8s.client import NotebookClient
@@ -13,10 +14,10 @@ from app.notebook.model import Notebook
 
 def provision(row: Notebook, client: NotebookClient, gitlab: GitLabClient | None = None) -> None:
     """GitLab 연결 준비. 재시도해도 안전하다 (이미 있는 저장소·Secret은 확인만 한다)"""
-    git = row.spec.get("git") or {}
-    if not git.get("projectName"):
-        return                                    # Git 연결이 없는 Notebook
-    policy = token_policy(git.get("tokenAccessLevel"), git.get("tokenTtlDays"))   # 정책이 없으면 아무것도 만들기 전에 실패
+    if not row.notebook_spec.has_git:
+        return
+    git = row.notebook_spec.git
+    policy = token_policy(git.token_access_level, git.token_ttl_days)   # 정책이 없으면 아무것도 만들기 전에 실패
     api = gitlab or GitLabClient()
     project = _ensure_project(row, api, git)
     ref = _clone_ref(git, project)
@@ -25,25 +26,25 @@ def provision(row: Notebook, client: NotebookClient, gitlab: GitLabClient | None
     _record_project(row, git, project["id"], ref)
 
 
-def _ensure_project(row: Notebook, api: GitLabClient, git: dict) -> dict:
+def _ensure_project(row: Notebook, api: GitLabClient, git: GitSpec) -> dict:
     """관리 그룹과 저장소를 확인하고(NEW면 없을 때 생성) GitLab 프로젝트를 돌려준다"""
-    group_path = git.get("groupPath") or git["projectPath"].rsplit("/", 1)[0]
-    group = api.ensure_group(group_path, git.get("createGroupIfMissing", False))
+    group_path = git.group_path or git.project_path.rsplit("/", 1)[0]
+    group = api.ensure_group(group_path, git.create_group_if_missing)
     validate_managed_group(group)
-    project = api.ensure_project(git["projectPath"], git["createIfMissing"], namespace_id=group["id"],
-                                 display_name=row.spec.get("displayName"))
+    project = api.ensure_project(git.project_path, git.create_if_missing, namespace_id=group["id"],
+                                 display_name=row.notebook_spec.display_name)
     validate_selected_project(git, project)
     return project
 
 
-def _clone_ref(git: dict, project: dict) -> str:
+def _clone_ref(git: GitSpec, project: dict) -> str:
     """clone할 브랜치. 요청에 없으면 저장소 기본 브랜치(빈 저장소면 main)"""
-    return git.get("ref") or project.get("default_branch") or "main"
+    return git.ref or project.get("default_branch") or "main"
 
 
-def _allow_push_if_created(api: GitLabClient, git: dict, project_id: int, ref: str) -> None:
+def _allow_push_if_created(api: GitLabClient, git: GitSpec, project_id: int, ref: str) -> None:
     """WLM이 만든 저장소(NEW)만 브랜치에 Developer push를 허용한다. EXISTING 저장소의 보호 규칙은 건드리지 않는다"""
-    if not git.get("createIfMissing"):
+    if not git.create_if_missing:
         return
     api.allow_developer_push(project_id, ref)
 
@@ -51,16 +52,16 @@ def _allow_push_if_created(api: GitLabClient, git: dict, project_id: int, ref: s
 def _ensure_git_secret(row: Notebook, client: NotebookClient, api: GitLabClient, project_id: int,
                        policy: tuple[int, int]) -> None:
     """Git Secret이 없으면 토큰을 발급해 만들고, 있으면 그대로 써도 되는지 확인한다"""
-    secret = client.read_secret(row.namespace, row.spec["git"]["credentialSecret"])
+    secret = client.read_secret(row.namespace, row.notebook_spec.git.credential_secret)
     if secret is None:
         _create_git_secret(row, client, api, project_id, policy)
         return
     validate_reusable_secret(secret, row, project_id)
 
 
-def _record_project(row: Notebook, git: dict, project_id: int, ref: str) -> None:
+def _record_project(row: Notebook, git: GitSpec, project_id: int, ref: str) -> None:
     """확정된 projectId·ref를 spec.git에 기록한다 (JSON 컬럼이라 새 dict로 바꿔 넣어야 변경이 저장된다)"""
-    row.spec = {**row.spec, "git": {**git, "ref": ref, "projectId": project_id}}
+    row.spec = {**row.spec, "git": {**git.raw, "ref": ref, "projectId": project_id}}
 
 
 def _create_git_secret(row: Notebook, client: NotebookClient, api: GitLabClient, project_id: int,
@@ -69,7 +70,7 @@ def _create_git_secret(row: Notebook, client: NotebookClient, api: GitLabClient,
     access_level, ttl_days = policy
     api.revoke_named_tokens(project_id, row.id)
     token = api.project_token(project_id, row.id, access_level=access_level, ttl_days=ttl_days)
-    secret_name = row.spec["git"]["credentialSecret"]
+    secret_name = row.notebook_spec.git.credential_secret
     try:
         client.create_secret(row.namespace, git_secret_manifest(secret_name, row.id, project_id, token))
     except Exception:
@@ -85,7 +86,7 @@ def _recover_secret_after_create_failure(row: Notebook, client: NotebookClient, 
     - 쓸 수 있는 Secret: 저장된 것으로 보고 True. 다른 토큰이 담겨 있으면 방금 발급한 토큰만 폐기
     재조회 자체가 실패하면 저장 여부를 알 수 없어 토큰을 폐기하지 않고 예외를 올린다
     (토큰 이름이 Notebook ID라 다음 재시도·삭제 때 revoke_named_tokens가 정리한다)"""
-    saved = client.read_secret(row.namespace, row.spec["git"]["credentialSecret"])
+    saved = client.read_secret(row.namespace, row.notebook_spec.git.credential_secret)
     if saved is None:
         api.revoke(project_id, token["id"])
         return False
@@ -101,26 +102,28 @@ def _recover_secret_after_create_failure(row: Notebook, client: NotebookClient, 
 
 def validate_git_secret(row: Notebook, client: NotebookClient) -> None:
     """provision이 만든 Git Secret이 남아 있고 이 Notebook 것인지 확인 (Notebook CR 생성 직전)"""
-    secret_name = (row.spec.get("git") or {}).get("credentialSecret")
-    if not secret_name:
+    git = row.notebook_spec.git
+    if git is None:
         return
-    validate_notebook_secret(client.read_secret(row.namespace, secret_name), row)
+    if not git.credential_secret:
+        return
+    validate_notebook_secret(client.read_secret(row.namespace, git.credential_secret), row)
 
 
 def cleanup(row: Notebook, client: NotebookClient, gitlab: GitLabClient | None = None) -> None:
     """GitLab 연결 정리: 이 Notebook의 토큰 폐기 → Git Secret 삭제. 저장소는 지우지 않는다.
     폐기에 실패하면 Secret을 남겨 다음 주기에 다시 시도한다 (재시도해도 안전)"""
-    git = row.spec.get("git") or {}
-    if not git.get("projectName"):
-        return                                    # Git 연결이 없는 Notebook
-    secret = client.read_secret(row.namespace, git["credentialSecret"])
+    if not row.notebook_spec.has_git:
+        return
+    git = row.notebook_spec.git
+    secret = client.read_secret(row.namespace, git.credential_secret)
     validate_secret_owner(secret, row)
     _revoke_notebook_tokens(row, gitlab or GitLabClient(), git, secret)
     if secret is not None:
-        client.delete_secret(row.namespace, git["credentialSecret"])
+        client.delete_secret(row.namespace, git.credential_secret)
 
 
-def _revoke_notebook_tokens(row: Notebook, api: GitLabClient, git: dict, secret: GitCredentialSecret | None) -> None:
+def _revoke_notebook_tokens(row: Notebook, api: GitLabClient, git: GitSpec, secret: GitCredentialSecret | None) -> None:
     """이 Notebook의 토큰을 폐기한다. Secret에 토큰 ID가 온전히 남아 있으면 그 토큰부터 폐기하고,
     이름(Notebook ID)으로 발급된 토큰도 모두 폐기한다. Secret이 없거나 라벨·annotation이 망가져도 토큰이 남지 않는다"""
     if _has_revocable_token(secret):
@@ -137,14 +140,14 @@ def _has_revocable_token(secret: GitCredentialSecret | None) -> bool:
     return secret.is_revocable
 
 
-def _token_project_id(api: GitLabClient, git: dict, secret: GitCredentialSecret | None) -> int | None:
+def _token_project_id(api: GitLabClient, git: GitSpec, secret: GitCredentialSecret | None) -> int | None:
     """토큰을 발급한 GitLab 프로젝트 ID. Secret 라벨 → spec.git.projectId → 저장소 경로 조회 순으로 찾는다. 저장소가 없으면 None"""
     labeled = secret.project_id if secret is not None else None
     if labeled is not None:
         return labeled
-    if git.get("projectId"):
-        return git["projectId"]
-    return _find_project_id(api, git["projectPath"])
+    if git.project_id:
+        return git.project_id
+    return _find_project_id(api, git.project_path)
 
 
 def _find_project_id(api: GitLabClient, project_path: str) -> int | None:

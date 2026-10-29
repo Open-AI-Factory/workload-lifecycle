@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from kubernetes.client import V1PersistentVolumeClaim
 
 from app.notebook.k8s.labels import NOTEBOOK_LABEL
+from app.notebook.volume.spec import VolumeSpec
 
 
 @dataclass(frozen=True)
@@ -66,12 +67,12 @@ class NotebookPvc:
         return self.raw.spec.access_modes or []
 
 
-def pvc_manifest(volume: dict, notebook_id: str) -> dict:
+def pvc_manifest(volume: VolumeSpec, notebook_id: str) -> dict:
     """NEW 볼륨 요청으로 만드는 PVC 본문. NOTEBOOK_LABEL(소유 Notebook ID)을 붙여 WLM이 만든 PVC로 구분한다"""
     body = {"apiVersion": "v1", "kind": "PersistentVolumeClaim",
-            "metadata": {"name": volume["name"], "labels": {NOTEBOOK_LABEL: notebook_id}},
-            "spec": {"accessModes": [volume["accessMode"]],
-                     "resources": {"requests": {"storage": f'{volume["sizeGi"]}Gi'}}}}
-    if volume.get("storageClass"):
-        body["spec"]["storageClassName"] = volume["storageClass"]
+            "metadata": {"name": volume.name, "labels": {NOTEBOOK_LABEL: notebook_id}},
+            "spec": {"accessModes": [volume.access_mode],
+                     "resources": {"requests": {"storage": f"{volume.size_gi}Gi"}}}}
+    if volume.storage_class:
+        body["spec"]["storageClassName"] = volume.storage_class
     return body

@@ -13,13 +13,14 @@ from app.notebook.gitlab.links import ProjectLinks
 from app.notebook.gitlab.repository import lock_project
 from app.notebook.gitlab.service import find_project, list_projects, reserve_project
 from app.notebook.gitlab.validator import validate_project
+from app.notebook.model import Notebook
 from app.notebook.schema import Create
 from app.endpoint.notebook import notebook_router
 
 
 def notebook(id, path=None, project_id=None, state="RUNNING"):
     git = {k: v for k, v in {"projectPath": path, "projectId": project_id}.items() if v is not None}
-    return S(id=id, state=state, spec={"git": git} if git else {})
+    return Notebook(id=id, state=state, spec={"git": git} if git else {})
 
 
 def project(id, path, default_branch="main", **extra):

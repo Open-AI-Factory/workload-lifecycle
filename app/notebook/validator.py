@@ -54,7 +54,7 @@ def _validate_delete(row: Notebook, policies: dict | None) -> None:
         raise HTTPException(409, "NOTEBOOK_DELETION_IN_PROGRESS")
     if policies is None:
         return
-    if set(policies) - {volume["name"] for volume in row.spec["volumes"]}:
+    if set(policies) - row.notebook_spec.volume_names:
         raise HTTPException(400, "UNKNOWN_VOLUME")
 
 
@@ -72,7 +72,7 @@ def validate_launch(row: Notebook, ide: str) -> None:
         raise HTTPException(409, "NOTEBOOK_NOT_READY")
     if row.operation != NotebookOperation.NONE:
         raise HTTPException(409, "NOTEBOOK_NOT_READY")
-    if ide != row.spec["ide"]:
+    if ide != row.notebook_spec.ide:
         raise HTTPException(400, "IDE_MISMATCH")
 
 

@@ -4,6 +4,7 @@ from types import SimpleNamespace as S
 from unittest.mock import Mock
 from fastapi import HTTPException
 from app.notebook.k8s.exception import NotebookApiException
+from app.notebook.spec import NotebookSpec
 from app.notebook.volume.pvc import NotebookPvc
 from app.notebook.volume.service import validate_volumes
 
@@ -19,11 +20,11 @@ class VolumePreflightTests(unittest.TestCase):
 
     def check_error(self, expected):
         with self.assertRaises(HTTPException) as caught:
-            validate_volumes(self.db, "test", self.spec, self.client)
+            validate_volumes(self.db, "test", NotebookSpec(self.spec).volumes, self.client)
         self.assertEqual(caught.exception.detail, expected)
 
     def test_assigned_even_without_pod(self):
-        self.db.scalars.return_value.all.return_value = [S(spec=self.spec)]
+        self.db.scalars.return_value.all.return_value = [S(notebook_spec=NotebookSpec(self.spec))]
         self.check_error("PVC_ALREADY_ASSIGNED")
         self.client.mounted_pvc_names.assert_not_called()
 
@@ -52,7 +53,7 @@ class VolumePreflightTests(unittest.TestCase):
     def test_existing_managed_pvc_allowed(self):
         self.spec["volumes"][0]["source"] = "EXISTING"
         self.client.read_pvc.return_value = NotebookPvc(S(metadata=S(deletion_timestamp=None, labels={"wlm-notebook": "nb-old"})))
-        validate_volumes(self.db, "test", self.spec, self.client)
+        validate_volumes(self.db, "test", NotebookSpec(self.spec).volumes, self.client)
 
     def test_terminating_reported_before_conflict_or_label(self):
         terminating = NotebookPvc(S(metadata=S(name="code", deletion_timestamp="now", labels={})))
@@ -66,7 +67,7 @@ class VolumePreflightTests(unittest.TestCase):
         self.check_error("PVC_VALIDATION_UNAVAILABLE")
 
     def test_available_preflight_does_not_write(self):
-        validate_volumes(self.db, "test", self.spec, self.client)
+        validate_volumes(self.db, "test", NotebookSpec(self.spec).volumes, self.client)
         self.db.add.assert_not_called()
         self.db.commit.assert_not_called()
         self.client.create_notebook_cr.assert_not_called()

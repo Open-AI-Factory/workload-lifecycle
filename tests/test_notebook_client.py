@@ -6,6 +6,7 @@ from kubernetes.client.exceptions import ApiException
 from kubernetes.config.config_exception import ConfigException
 from app.core.config import config
 from app.notebook.k8s.client import NotebookClient
+from app.notebook.spec import NotebookSpec
 from app.notebook.k8s.cr import STOP, NotebookCR
 from app.notebook.k8s.pods import NotebookPods
 from app.notebook.volume.pvc import NotebookPvc
@@ -120,14 +121,14 @@ class NotebookCommandTests(unittest.TestCase):
         self.spec.pop("git")
 
     def test_create_notebook_only_creates_cr(self):
-        self.assertIsNone(self.client.create_notebook_cr("ns", "nb", self.spec, "git"))
+        self.assertIsNone(self.client.create_notebook_cr("ns", "nb", NotebookSpec(self.spec), "git"))
         self.client._custom.create_namespaced_custom_object.assert_called_once()
         self.client._core.create_namespaced_persistent_volume_claim.assert_not_called()   # PVC 준비는 resources.py
         self.client._custom.create_namespaced_custom_object.side_effect = ApiException(status=409)
-        self.client.create_notebook_cr("ns", "nb", self.spec, "git")                         # 이미 있음 → 무시
+        self.client.create_notebook_cr("ns", "nb", NotebookSpec(self.spec), "git")                         # 이미 있음 → 무시
         self.client._custom.create_namespaced_custom_object.side_effect = ApiException(status=403)
         with self.assertRaises(NotebookApiException):
-            self.client.create_notebook_cr("ns", "nb", self.spec, "git")
+            self.client.create_notebook_cr("ns", "nb", NotebookSpec(self.spec), "git")
 
     def test_create_pvc_ignores_conflict(self):
         self.client._core.create_namespaced_persistent_volume_claim.side_effect = ApiException(status=409)
@@ -158,7 +159,7 @@ class NotebookCommandTests(unittest.TestCase):
         self.client.get_notebook_cr("ns", "nb")
         self.assertEqual(self.client._custom.get_namespaced_custom_object.call_args.kwargs,
                          {"group": "kubeflow.org", "version": "v1", "namespace": "ns", "plural": "notebooks", "name": "nb"})
-        self.client.create_notebook_cr("ns", "nb", self.spec, "git")
+        self.client.create_notebook_cr("ns", "nb", NotebookSpec(self.spec), "git")
         create = self.client._custom.create_namespaced_custom_object.call_args.kwargs
         self.assertNotIn("name", create)
         self.assertEqual((create["plural"], create["body"]["kind"]), ("notebooks", "Notebook"))

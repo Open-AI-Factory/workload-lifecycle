@@ -355,7 +355,7 @@ class GitLabWorkflowTests(unittest.TestCase):
                 patch("app.notebook.reconcile.reconciler.validate_git_secret"), patch("app.notebook.reconcile.reconciler.ensure_volumes"):
             reconcile(row, client)
         self.assertEqual(events, ["group", "project", "token", "secret", "notebook"])
-        self.assertEqual(client.create_notebook_cr.call_args.args[2]["git"]["projectId"], 7)
+        self.assertEqual(client.create_notebook_cr.call_args.args[2].git.project_id, 7)
         self.assertNotIn("fake", str(row.spec))
 
     def test_revoke_failure_keeps_secret_for_retry(self):
@@ -429,7 +429,7 @@ class GitLabWorkflowTests(unittest.TestCase):
 
     def model_row(self):
         """sync_once는 Notebook 모델 메서드(mark_failed 등)를 쓰므로 실제 모델 객체로 만든다"""
-        return Notebook(**vars(self.row()))
+        return self.row()
 
     def test_reconciler_persists_only_allowlisted_error_and_logs_no_upstream_text(self):
         row, client, db = self.model_row(), Mock(), Mock()
@@ -474,7 +474,7 @@ class GitLabWorkflowTests(unittest.TestCase):
     def test_bodyless_delete_keeps_volumes_via_existing_action(self):
         app = FastAPI()
         app.include_router(notebook_router)
-        row = Notebook(**vars(self.row()))
+        row = self.row()
         row.workspace_id, row.created_at = "default", datetime.now(timezone.utc)
         row.conditions, row.error = [], None
         with patch("app.endpoint.notebook.action", return_value=to_notebook_detail(row)) as action:
