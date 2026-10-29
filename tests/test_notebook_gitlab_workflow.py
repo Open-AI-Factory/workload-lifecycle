@@ -201,7 +201,7 @@ class GitLabWorkflowTests(unittest.TestCase):
     def test_provision_stops_when_selected_project_was_replaced(self):
         row, client, api = self.row(), Mock(), self.provision_api()
         row.spec["git"]["projectId"] = 99   # 선택 당시 ID와 현재 경로의 프로젝트 ID가 다름
-        with self.assertRaises(GitLabError) as caught:
+        with self.assertRaises(NotebookOperationError) as caught:
             provision(row, client, api)
         self.assertEqual(caught.exception.code, "GITLAB_PROJECT_PATH_MISMATCH")
         api.project_token.assert_not_called()
@@ -215,8 +215,9 @@ class GitLabWorkflowTests(unittest.TestCase):
     def test_unset_policy_fails_before_provisioning_writes(self):
         row, api = self.row(), self.provision_api()
         row.spec["git"]["tokenAccessLevel"] = 0
-        with self.assertRaises(GitLabError):
+        with self.assertRaises(NotebookOperationError) as caught:
             provision(row, Mock(), api)
+        self.assertEqual(caught.exception.code, "GITLAB_TOKEN_POLICY_NOT_CONFIGURED")
         api.ensure_group.assert_not_called()
         api.project_token.assert_not_called()
         with patch.object(config, "GITLAB_NOTEBOOK_TOKEN_TTL_DAYS", 0):
@@ -238,6 +239,18 @@ class GitLabWorkflowTests(unittest.TestCase):
         api = self.api([None, GitLabError("GITLAB_REQUEST_FAILED"), {"id": 2, "full_path": "default"}])
         self.assertEqual(api.ensure_group("default", True)["id"], 2)
         self.assertEqual(api.request.call_count, 3)
+
+    def test_missing_group_is_created_with_its_own_path(self):
+        # 만들어도 되는 그룹인지는 Notebook(createGroupIfMissing)이 정하고, client는 받은 경로 그대로 만든다
+        api = self.api([None, {"id": 3, "full_path": "team"}])
+        self.assertEqual(api.ensure_group("team", True)["id"], 3)
+        self.assertEqual(api.request.call_args.args, ("POST", "/groups", {"name": "team", "path": "team", "visibility": "private"}))
+
+    def test_project_creation_needs_namespace_id(self):
+        api = self.api([None])
+        with self.assertRaises(GitLabError) as caught:
+            api.ensure_project("default/repo", True)
+        self.assertEqual(caught.exception.code, "GITLAB_NAMESPACE_NOT_CONFIGURED")
 
     def test_other_missing_groups_are_not_created(self):
         api = self.api([None])
@@ -335,9 +348,10 @@ class GitLabWorkflowTests(unittest.TestCase):
     def test_configured_namespace_id_mismatch_stops_before_project_creation(self):
         with patch.object(config, "GITLAB_NAMESPACE_ID", 3):
             api = self.provision_api()
-            with self.assertRaises(GitLabError):
+            with self.assertRaises(NotebookOperationError) as caught:
                 provision(self.row(), Mock(), api)
             api.ensure_project.assert_not_called()
+        self.assertEqual(caught.exception.code, "GITLAB_NAMESPACE_MISMATCH")
 
     def test_reconciler_provisions_git_before_notebook_creation(self):
         row, client, api = self.row(), Mock(), self.provision_api()

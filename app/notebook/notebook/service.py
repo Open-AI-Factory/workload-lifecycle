@@ -9,12 +9,12 @@ from fastapi import HTTPException
 
 from app.core.config import config
 from app.core.db import transactional
-from app.gitlab.client import token_policy
-from app.gitlab.client_exception import GitLabError
 from app.notebook.enums import NotebookDesiredState
+from app.notebook.exception import NotebookOperationError
 from app.notebook.gitlab.author import git_author
 from app.notebook.gitlab.mapper import to_git_spec
 from app.notebook.gitlab.service import GitLabService
+from app.notebook.gitlab.token import token_policy
 from app.notebook.gitlab.validator import validate_project
 from app.notebook.image.service import ImageService
 from app.notebook.image.validator import validate_image_selection
@@ -112,7 +112,7 @@ class NotebookService:
         """Notebook 토큰 권한·유효기간 설정. 없으면 아무것도 만들기 전에 503"""
         try:
             return token_policy()
-        except GitLabError:
+        except NotebookOperationError:
             raise HTTPException(503, "GITLAB_TOKEN_POLICY_NOT_CONFIGURED") from None
 
 

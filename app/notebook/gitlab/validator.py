@@ -1,12 +1,11 @@
 """GitLab 연결 규칙 검증. I/O 없이 받은 값만 보고 판단한다 (조회는 service·provisioner가 한다).
 
 - 생성 요청 시점(API): 저장소 NEW·EXISTING 규칙, 저장소 1:1 규칙 → HTTPException
-- reconcile 시점(provisioner): 관리 그룹·선택한 프로젝트·Git Secret 규칙 → GitLabError·NotebookOperationError
+- reconcile 시점(provisioner): 토큰 정책·관리 그룹·선택한 프로젝트·Git Secret 규칙 → NotebookOperationError
 """
 from fastapi import HTTPException
 
 from app.core.config import config
-from app.gitlab.client_exception import GitLabError
 from app.gitlab.project import GitLabProject
 from app.notebook.enums import ResourceSource
 from app.notebook.exception import NotebookOperationError
@@ -30,12 +29,22 @@ def validate_project_free(links: ProjectLinks, project_path: str, project_id: in
         raise HTTPException(409, "GIT_REPOSITORY_IN_USE")
 
 
+def validate_token_policy(access_level: int, ttl_days: int) -> None:
+    """Notebook 토큰 정책: 권한은 Developer(30)·Maintainer(40), 유효기간은 1~365일. 아니면 GITLAB_TOKEN_POLICY_NOT_CONFIGURED"""
+    if access_level not in {30, 40}:
+        raise NotebookOperationError("GITLAB_TOKEN_POLICY_NOT_CONFIGURED")
+    if not isinstance(ttl_days, int):
+        raise NotebookOperationError("GITLAB_TOKEN_POLICY_NOT_CONFIGURED")
+    if not 1 <= ttl_days <= 365:
+        raise NotebookOperationError("GITLAB_TOKEN_POLICY_NOT_CONFIGURED")
+
+
 def validate_managed_group(group: dict) -> None:
     """관리 그룹 ID(GITLAB_NAMESPACE_ID)가 설정돼 있으면 그 그룹이어야 한다. 아니면 GITLAB_NAMESPACE_MISMATCH"""
     if not config.GITLAB_NAMESPACE_ID:
         return
     if group["id"] != config.GITLAB_NAMESPACE_ID:
-        raise GitLabError("GITLAB_NAMESPACE_MISMATCH")
+        raise NotebookOperationError("GITLAB_NAMESPACE_MISMATCH")
 
 
 def validate_selected_project(git: GitSpec, project: dict) -> None:
@@ -44,7 +53,7 @@ def validate_selected_project(git: GitSpec, project: dict) -> None:
     if not git.project_id:
         return
     if project["id"] != git.project_id:
-        raise GitLabError("GITLAB_PROJECT_PATH_MISMATCH")
+        raise NotebookOperationError("GITLAB_PROJECT_PATH_MISMATCH")
 
 
 def validate_reusable_secret(secret: GitCredentialSecret, row: Notebook, project_id: int) -> None:
