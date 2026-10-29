@@ -54,7 +54,7 @@ class PipelineRunService:
         kserve_run_service.validate_run()
 
 
-    def _create_stage_pending_runs(slef, run: PipelineRunCreate, run_model: PipelineRun):
+    def _create_stage_pending_runs(self, run: PipelineRunCreate, run_model: PipelineRun):
         # devops
         devops_run_info = mapper.to_devops_run_info_schema(run_model=run_model)
         devops_run_service.create_pending_jenkins_run(run_info=devops_run_info, devops_run=run.devops_stage)
