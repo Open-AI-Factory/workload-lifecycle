@@ -34,7 +34,7 @@ def to_notebook_detail(row: Notebook) -> dict:
             "workspaceId": row.workspace_id, "k8sNamespace": row.namespace,
             "description": spec.description, "ide": spec.ide, "image": spec.image,
             "createdAt": row.created_at, "state": row.state,
-            "desiredState": row.desired_state, "operationStatus": row.operation,
+            "operationStatus": row.operation,
             "resources": spec.resources.raw, "volumes": [volume.raw for volume in spec.volumes],
             "conditions": row.conditions, "reasonCode": row.error,
             "gitUrl": git.repository_url if git else None, "gitRef": git.ref if git else None,

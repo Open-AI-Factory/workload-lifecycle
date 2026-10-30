@@ -44,7 +44,8 @@ class ActionTransactionTests(unittest.TestCase):
         with test_notebook.use_session(db):
             detail = notebook_service.action("nb-1", "STOPPED")
         self.assertEqual((row.desired_state, row.operation), ("STOPPED", "STOPPING"))
-        self.assertEqual(detail["desiredState"], "STOPPED")
+        self.assertEqual(detail["operationStatus"], "STOPPING")
+        self.assertNotIn("desiredState", detail)   # 목표 상태는 내부 컬럼, 응답에는 state·operationStatus만
         self.assertEqual(called(db), ["execute", "get", "commit"])   # FOR UPDATE 잠금이 조회보다 먼저
 
     def test_rejected_request_rolls_back(self):

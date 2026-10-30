@@ -16,7 +16,7 @@ class NotebookState(StrEnum):
 
 
 class NotebookDesiredState(StrEnum):
-    """사용자가 요청한 목표 상태 (notebooks.desired_state, 응답 desiredState). API가 바꾼다"""
+    """사용자가 요청한 목표 상태 (notebooks.desired_state). API가 바꾸고 reconcile이 읽는다. 응답에는 내보내지 않는다"""
     RUNNING = "RUNNING"
     STOPPED = "STOPPED"
     DELETED = "DELETED"
