@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 from fastapi import HTTPException
 
 from app.notebook.notebook.model import Notebook
+from app.notebook.notebook.spec import NotebookSpec
 from app.notebook import gitlab_service, notebook_service, volume_service
 
 
@@ -20,7 +21,7 @@ class CreateTransactionTests(unittest.TestCase):
         spec = test_notebook.spec()
         workspace = S(namespace="test", workspace_id="default")
         with test_notebook.use_session(db), \
-                patch.object(notebook_service, "prepare", return_value=("nb-1", spec, workspace)), \
+                patch.object(notebook_service, "prepare", return_value=("nb-1", NotebookSpec(spec), workspace)), \
                 patch.object(gitlab_service, "reserve_project") as reserve, \
                 patch.object(volume_service, "prepare_volumes", return_value=spec["volumes"]) as volumes:
             detail = notebook_service.create(S())
@@ -43,7 +44,9 @@ class ActionTransactionTests(unittest.TestCase):
         with test_notebook.use_session(db):
             detail = notebook_service.action("nb-1", "STOPPED")
         self.assertEqual((row.desired_state, row.operation), ("STOPPED", "STOPPING"))
-        self.assertEqual(detail["desiredState"], "STOPPED")
+        self.assertEqual(detail["operationStatus"], "STOPPING")
+        self.assertEqual(detail["status"], "STOPPING")
+        self.assertNotIn("desiredState", detail)   # 목표 상태는 내부 컬럼, 응답에는 state·operationStatus만
         self.assertEqual(called(db), ["execute", "get", "commit"])   # FOR UPDATE 잠금이 조회보다 먼저
 
     def test_rejected_request_rolls_back(self):

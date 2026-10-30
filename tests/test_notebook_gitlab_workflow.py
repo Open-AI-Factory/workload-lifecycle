@@ -44,7 +44,7 @@ class GitLabWorkflowTests(unittest.TestCase):
         gl = Mock()
         gl.find_project.return_value = project
         with patch("app.notebook.gitlab.service.GitLabClient", return_value=gl):
-            return notebook_service.prepare(self.request(git), [{"value": "allowed-image", "ide": "jupyter"}])[1]
+            return notebook_service.prepare(self.request(git), [{"value": "allowed-image", "ide": "jupyter"}])[1].raw
 
     def existing(self, **overrides):
         project = {"id": 42, "name": "Existing", "path": "Existing-Repo", "path_with_namespace": "default/Existing-Repo",

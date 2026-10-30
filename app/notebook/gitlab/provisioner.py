@@ -62,8 +62,8 @@ def _ensure_git_secret(row: Notebook, client: NotebookClient, api: GitLabClient,
 
 
 def _record_project(row: Notebook, git: GitSpec, project_id: int, ref: str) -> None:
-    """확정된 projectId·ref를 spec.git에 기록한다 (JSON 컬럼이라 새 dict로 바꿔 넣어야 변경이 저장된다)"""
-    row.spec = {**row.spec, "git": {**git.raw, "ref": ref, "projectId": project_id}}
+    """확정된 projectId·ref를 spec.git에 기록한다"""
+    row.spec = row.notebook_spec.with_git(git.with_project(project_id, ref).raw).raw
 
 
 def _create_git_secret(row: Notebook, client: NotebookClient, api: GitLabClient, project_id: int,

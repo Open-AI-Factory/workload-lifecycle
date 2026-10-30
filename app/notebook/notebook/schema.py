@@ -5,7 +5,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.notebook.base_schema import Input
-from app.notebook.enums import Ide, NotebookDesiredState, NotebookOperation, NotebookState, VolumeKind, VolumePolicy
+from app.notebook.enums import Ide, NotebookOperation, NotebookState, NotebookStatus, VolumeKind, VolumePolicy
 from app.notebook.gitlab.schema import Git, GitDetail
 from app.notebook.k8s.manifest import RESERVED_MOUNT_DIRS, RESERVED_VOLUME_NAMES, SHARED_MEMORY_DIR
 from app.notebook.volume.schema import Volume
@@ -85,8 +85,8 @@ class NotebookDetail(BaseModel):
     ide: Ide = Field(description="개발환경 종류: jupyter, vscode, rstudio.")
     image: str = Field(description="GET /api/notebook-images에서 조회한 해당 IDE 이미지 주소.", examples=["ghcr.io/kubeflow/kubeflow/notebook-servers/jupyter-scipy:v1.11.0"])
     createdAt: datetime = Field(description="등록 시각(UTC).")
+    status: NotebookStatus = Field(description="화면 표시용 상태. 진행 중이거나 실패한 작업(operationStatus)이 있으면 그 작업, 없으면 관찰된 state입니다. 강제 삭제도 DELETING이며, PENDING은 실행 중이던 Pod가 아직 준비되지 않은 상태입니다.")
     state: NotebookState = Field(description="현재 관찰된 Notebook 상태.")
-    desiredState: NotebookDesiredState = Field(description="사용자가 요청한 목표 상태.")
     operationStatus: NotebookOperation = Field(description="비동기 처리 상태. NONE은 진행 중인 작업 없음, DELETE_FAILED는 삭제 실패입니다.")
     resources: Resources = Field(description="CPU·메모리·GPU 요청과 제한.")
     volumes: list[Volume] = Field(description="연결할 PVC 목록. Workspace 1개와 선택적 Data 볼륨들.")

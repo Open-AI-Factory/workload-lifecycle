@@ -2,6 +2,7 @@ import test_notebook
 import unittest
 
 from app.notebook.notebook.model import Notebook
+from app.notebook.gitlab.spec import GitSpec
 from app.notebook.notebook.spec import NotebookSpec
 
 
@@ -55,6 +56,31 @@ class NotebookSpecTests(unittest.TestCase):
         row = Notebook(id="nb", spec={**stored_spec(), "accessRoutingReady": True})
         self.assertTrue(row.notebook_spec.access_routing_ready)
         self.assertEqual(row.notebook_spec.git.project_path, "default/project")
+
+
+
+class SpecWithTests(unittest.TestCase):
+    """with_*는 원본을 바꾸지 않고 새 dict를 담은 새 객체를 돌려준다 (JSON 컬럼 변경 감지·키 순서 유지)"""
+
+    def test_returns_new_spec_and_keeps_original(self):
+        raw = {"displayName": "n", "volumes": [{"name": "a"}], "workspaceId": "default"}
+        spec = NotebookSpec(raw)
+        changed = spec.with_volumes([{"name": "b"}])
+        self.assertEqual(raw["volumes"], [{"name": "a"}])
+        self.assertIsNot(changed.raw, raw)
+        self.assertEqual(list(changed.raw), ["displayName", "volumes", "workspaceId"])   # 기존 키 위치 유지
+        self.assertEqual(changed.volume_names, {"b"})
+
+    def test_new_keys_are_added_at_the_end(self):
+        spec = NotebookSpec({"displayName": "n"}).with_git({"projectName": "r"}).with_git_author({"name": "a"})
+        self.assertEqual(list(spec.raw), ["displayName", "git", "gitAuthor"])
+        self.assertTrue(NotebookSpec({}).with_access_routing_ready(True).access_routing_ready)
+
+    def test_git_with_project(self):
+        git = GitSpec({"projectName": "r", "ref": None})
+        recorded = git.with_project(7, "main")
+        self.assertEqual((recorded.project_id, recorded.ref), (7, "main"))
+        self.assertIsNone(git.project_id)
 
 
 if __name__ == "__main__":

@@ -104,7 +104,7 @@ def _reconcile_running(row: Notebook, client: NotebookClient, cr: NotebookCR):
     if ready:
         row.operation, row.error = NotebookOperation.NONE, None
     routed = client.is_route_ready(ns, name) if ready else False
-    row.spec = {**row.spec, "accessRoutingReady": routed}
+    row.spec = row.notebook_spec.with_access_routing_ready(routed).raw
 
 
 def _needs_stop(cr: NotebookCR | None) -> bool:

@@ -56,8 +56,8 @@ class NotebookService:
     def preview(self, request: Preview) -> dict:
         """미리보기 API: Git을 뺀 요청·볼륨 검증 후 만들어질 Notebook CR 본문을 돌려준다 (아무것도 저장·생성하지 않음)"""
         notebook_id, spec, workspace = self.prepare(request, validate_git=False)
-        spec["volumes"] = self.volume_service.prepare_volumes(workspace.namespace, NotebookSpec(spec).volumes)
-        manifest = notebook_cr_manifest(notebook_id, workspace.namespace, NotebookSpec(spec), config.NOTEBOOK_GIT_IMAGE)
+        spec = spec.with_volumes(self.volume_service.prepare_volumes(workspace.namespace, spec.volumes))
+        manifest = notebook_cr_manifest(notebook_id, workspace.namespace, spec, config.NOTEBOOK_GIT_IMAGE)
         return {"notebookId": notebook_id, "workspaceId": workspace.workspace_id, "manifest": manifest}
 
 
@@ -78,7 +78,7 @@ class NotebookService:
 
 
     def prepare(self, request: Create, catalog: list[dict] | None = None, *,
-                validate_git: bool = True) -> tuple[str, dict, WorkspaceContext]:
+                validate_git: bool = True) -> tuple[str, NotebookSpec, WorkspaceContext]:
         """생성·미리보기 요청을 검증하고 (Notebook ID, 저장할 spec, workspace)를 만든다. DB·클러스터는 바꾸지 않는다.
         미리보기(validate_git=False)는 Git 검증·설정을 건너뛴다"""
         workspace = workspace_resolver.resolve(request.workspaceId)
@@ -86,8 +86,8 @@ class NotebookService:
         notebook_id = "nb-" + uuid4().hex[:20]          # Kubernetes 리소스 이름으로도 쓴다
         spec = to_notebook_spec(request, workspace.workspace_id)
         if validate_git:
-            spec["git"] = self._prepare_git(request.git, notebook_id)
-            spec["gitAuthor"] = git_author()
+            spec = spec.with_git(self._prepare_git(request.git, notebook_id))
+            spec = spec.with_git_author(git_author())
         return notebook_id, spec, workspace
 
 
@@ -121,10 +121,9 @@ class NotebookService:
         """생성 요청: 검증한 뒤 PENDING·CREATING 상태로 저장하고 바로 응답한다 (실제 생성은 reconcile).
         잠금 → 저장소 예약 → 볼륨 검증 → 저장을 한 트랜잭션에서 해서, 같은 저장소·볼륨을 동시에 가져가지 못하게 한다"""
         notebook_id, spec, workspace = self.prepare(request)
-        notebook_spec = NotebookSpec(spec)
         self.repo.lock_volumes_by_namespace(workspace.namespace)
-        self.gitlab_service.reserve_project(notebook_spec.git.project_path, notebook_spec.git.project_id)
-        spec["volumes"] = self.volume_service.prepare_volumes(workspace.namespace, notebook_spec.volumes)
+        self.gitlab_service.reserve_project(spec.git.project_path, spec.git.project_id)
+        spec = spec.with_volumes(self.volume_service.prepare_volumes(workspace.namespace, spec.volumes))
         row = self.repo.create(to_notebook_model(notebook_id, workspace, spec))
         return to_notebook_detail(row)
 

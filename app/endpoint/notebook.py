@@ -56,7 +56,7 @@ def creation(body: Create):
 
 @notebook_router.get("/notebooks/{notebook_id}", response_model=NotebookDetail, response_model_exclude_unset=True,
     summary="Notebook 상세 및 처리 상태 조회",
-    description="notebook_id에 생성 응답의 notebookId를 전달합니다. 자원·볼륨·Git 정보와 관찰된 state, 요청 목표 desiredState, 진행 작업 operationStatus, 실패 reasonCode를 반환합니다. 생성·시작·중지·삭제 요청 이후 이 API를 반복 조회하여 완료를 확인합니다. 삭제가 완료되면 404를 반환합니다.")
+    description="notebook_id에 생성 응답의 notebookId를 전달합니다. 자원·볼륨·Git 정보와 화면 표시용 status(작업이 있으면 작업, 없으면 state), 관찰된 state, 진행 작업 operationStatus, 실패 reasonCode를 반환합니다. 생성·시작·중지·삭제 요청 이후 이 API를 반복 조회하여 완료를 확인합니다. 삭제가 완료되면 404를 반환합니다.")
 def detail(notebook_id: NotebookId):
     return notebook_service.get_notebook_detail(notebook_id)
 
