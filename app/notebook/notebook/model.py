@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import Column, DateTime, JSON, String, Text, func
 from app.core.db import Base
-from app.notebook.enums import NotebookDesiredState, NotebookOperation, NotebookState
+from app.notebook.enums import NotebookDesiredState, NotebookOperation, NotebookState, NotebookStatus
 from app.notebook.notebook.spec import NotebookSpec
 
 
@@ -34,6 +34,16 @@ class Notebook(Base):
         if self.operation != NotebookOperation.NONE:
             return False
         return self.desired_state == NotebookDesiredState.RUNNING
+
+    @property
+    def status(self) -> NotebookStatus:
+        """화면 표시용 상태: 진행 중이거나 실패한 작업(operation)이 있으면 그 작업, 없으면 관찰된 상태(state).
+        작업이 상태보다 먼저라서, 중지가 실패해 state가 아직 RUNNING이어도 FAILED로 보인다"""
+        if self.operation == NotebookOperation.FORCE_DELETING:
+            return NotebookStatus.DELETING
+        if self.operation != NotebookOperation.NONE:
+            return NotebookStatus(self.operation)
+        return NotebookStatus(self.state)
 
     @property
     def is_route_ready(self) -> bool:

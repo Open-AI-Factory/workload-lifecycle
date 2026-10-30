@@ -33,7 +33,7 @@ def to_notebook_detail(row: Notebook) -> dict:
     return {"notebookId": row.id, "displayName": spec.display_name,
             "workspaceId": row.workspace_id, "k8sNamespace": row.namespace,
             "description": spec.description, "ide": spec.ide, "image": spec.image,
-            "createdAt": row.created_at, "state": row.state,
+            "createdAt": row.created_at, "status": row.status, "state": row.state,
             "operationStatus": row.operation,
             "resources": spec.resources.raw, "volumes": [volume.raw for volume in spec.volumes],
             "conditions": row.conditions, "reasonCode": row.error,

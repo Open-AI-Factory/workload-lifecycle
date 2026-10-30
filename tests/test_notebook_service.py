@@ -45,6 +45,7 @@ class ActionTransactionTests(unittest.TestCase):
             detail = notebook_service.action("nb-1", "STOPPED")
         self.assertEqual((row.desired_state, row.operation), ("STOPPED", "STOPPING"))
         self.assertEqual(detail["operationStatus"], "STOPPING")
+        self.assertEqual(detail["status"], "STOPPING")
         self.assertNotIn("desiredState", detail)   # 목표 상태는 내부 컬럼, 응답에는 state·operationStatus만
         self.assertEqual(called(db), ["execute", "get", "commit"])   # FOR UPDATE 잠금이 조회보다 먼저
 

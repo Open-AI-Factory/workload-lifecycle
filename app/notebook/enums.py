@@ -34,6 +34,19 @@ class NotebookOperation(StrEnum):
     DELETE_FAILED = "DELETE_FAILED"
 
 
+class NotebookStatus(StrEnum):
+    """화면 표시용 상태 (응답 status). 진행 중이거나 실패한 작업이 있으면 그 작업, 없으면 관찰된 상태(Notebook.status)"""
+    CREATING = "CREATING"
+    STARTING = "STARTING"
+    STOPPING = "STOPPING"
+    DELETING = "DELETING"           # 일반·강제 삭제 모두
+    FAILED = "FAILED"
+    DELETE_FAILED = "DELETE_FAILED"
+    RUNNING = "RUNNING"
+    STOPPED = "STOPPED"
+    PENDING = "PENDING"             # 실행 중이던 Pod가 재시작 등으로 아직 준비되지 않음
+
+
 class VolumeKind(StrEnum):
     """볼륨 용도. WORKSPACE는 코드 작업공간(git clone 위치, Notebook당 1개), DATA는 데이터 볼륨"""
     WORKSPACE = "WORKSPACE"
