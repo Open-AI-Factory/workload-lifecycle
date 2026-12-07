@@ -1,0 +1,22 @@
+@dsl.container_component
+def {{ component_name }}(
+{% for ap in artifact_params %}
+    {{ ap.name }}: {{ ap.direction_type }}[{{ ap.artifact_type }}],
+{% endfor %}
+{% for p in params %}
+    {{ p.name }}: {{ p.python_type }}{% if p.has_default %} = {{ p.default_value }}{% endif %},
+{% endfor %}
+):
+    return dsl.ContainerSpec(
+        image=f"{{ image_name }}",
+        command=[
+{% for token in commands %}
+            {{ token }},
+{% endfor %}
+        ],
+        args=[
+{% for arg in args %}
+            {{ arg }},
+{% endfor %}
+        ],
+    )

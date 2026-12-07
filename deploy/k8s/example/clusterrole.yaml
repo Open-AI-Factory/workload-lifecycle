@@ -1,0 +1,9 @@
+# Read access to KServe ClusterServingRuntimes (not included in kubeflow-edit).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: wlm-kserve-runtime-viewer
+rules:
+  - apiGroups: ["serving.kserve.io"]
+    resources: ["clusterservingruntimes"]
+    verbs: ["get", "list"]

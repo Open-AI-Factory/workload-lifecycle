@@ -1,0 +1,2 @@
+# TestClient's HTTP transport only; application dependencies stay in pyproject.toml.
+httpx>=0.28,<1

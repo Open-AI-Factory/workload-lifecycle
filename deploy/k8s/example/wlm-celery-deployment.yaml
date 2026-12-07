@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wlm-celery
+  labels:
+    app.kubernetes.io/name: wlm-celery
+    app.kubernetes.io/component: celery-worker
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: wlm-celery
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: wlm-celery
+        app.kubernetes.io/component: celery-worker
+    spec:
+      serviceAccountName: wlm-sa
+      automountServiceAccountToken: true
+      imagePullSecrets:
+        - name: registry-pull
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: wlm-celery
+          image: <REGISTRY>/<PROJECT>/workload-lifecycle:<TAG>
+          imagePullPolicy: IfNotPresent
+          # Same image as the API; runs the Celery worker that drives pipeline stages.
+          command: ["uv", "run", "celery", "-A", "app.core.celery", "worker", "-l", "info", "--pool=gevent"]
+          envFrom:
+            - configMapRef:
+                name: wlm-config
+          env:
+            - name: DB_PASSWORD
+              valueFrom: {secretKeyRef: {name: wlm-secrets, key: db-password}}
+            - name: REDIS_PASSWORD
+              valueFrom: {secretKeyRef: {name: wlm-secrets, key: redis-password}}
+            - name: JWT_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: wlm-secrets, key: jwt-secret-key}}
+            - name: JENKINS_TOKEN
+              valueFrom: {secretKeyRef: {name: wlm-secrets, key: jenkins-token}}
+            - name: GITLAB_API_TOKEN
+              valueFrom: {secretKeyRef: {name: wlm-secrets, key: gitlab-api-token}}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 768Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: kfp-sa-token
+              mountPath: /var/run/secrets/kubeflow/pipelines
+              readOnly: true
+      volumes:
+        # Audience-bound token verified by the ml-pipeline API server (KFP SDK default path).
+        - name: kfp-sa-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: pipelines.kubeflow.org
+                  expirationSeconds: 3600
