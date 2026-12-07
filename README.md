@@ -34,3 +34,7 @@ python main.py
 uvicorn app:app --host 0.0.0.0 --port 8888 --workers 1
 ```
 
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
