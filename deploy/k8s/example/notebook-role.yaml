@@ -1,0 +1,42 @@
+# Apply in the explicitly configured NOTEBOOK_NAMESPACE, not cluster-wide.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: wlm-notebooks
+  namespace: REPLACE_NOTEBOOK_NAMESPACE
+rules:
+  - apiGroups: [networking.istio.io]
+    resources: [virtualservices]
+    verbs: [get]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get]
+  - apiGroups: [kubeflow.org]
+    resources: [notebooks]
+    verbs: [get, list, create, patch, delete]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, create, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: wlm-notebooks
+  namespace: REPLACE_NOTEBOOK_NAMESPACE
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: wlm-notebooks
+subjects:
+  - kind: ServiceAccount
+    name: wlm-sa
+    namespace: wlm

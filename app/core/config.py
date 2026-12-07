@@ -64,7 +64,7 @@ class Config(BaseSettings):
     NOTEBOOK_CONFIGMAP_NAME: str = ""
     NOTEBOOK_CONFIGMAP_SELECTOR: str = "app=jupyter-web-app"
     
-    GITLAB_URL: str = "https://gitlab.example.com:31543"
+    GITLAB_URL: str = "https://gitlab.example.com"
     GITLAB_API_TOKEN: SecretStr = SecretStr("")
     GITLAB_NAMESPACE_ID: int = 0
     GITLAB_NAMESPACE_PATH: str = "default"
